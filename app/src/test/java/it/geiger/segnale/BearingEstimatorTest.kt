@@ -1,6 +1,7 @@
 package it.geiger.segnale
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -31,6 +32,30 @@ class BearingEstimatorTest {
         val est = e.estimate(12_000L)
         assertNotNull("con 12 letture in un giro la direzione deve esserci", est)
         assertEquals(0f, angleDiff(est!!.bearingDeg, 120f), 20f)
+        assertTrue("6 dB di differenza davanti/dietro: direzione sicura", est.confident)
+    }
+
+    @Test
+    fun `differenza piccola ma netta dà una direzione probabile, non sicura`() {
+        val e = BearingEstimator()
+        for (i in 0 until 12) {
+            val h = i * 30.0
+            e.add(h.toFloat(), rssi(h, 200.0, 1.2, noise[i] * 0.2), 1_000L * i)
+        }
+        val est = e.estimate(12_000L)
+        assertNotNull(est)
+        assertFalse(est!!.confident)
+        assertEquals(0f, angleDiff(est.bearingDeg, 200f), 20f)
+    }
+
+    @Test
+    fun `senza giro niente numeri assurdi`() {
+        // Bug visto sul telefono: con la bussola ferma i minimi quadrati davano amp=150914 dB.
+        val e = BearingEstimator()
+        for (i in 0 until 20) e.add(186f + (i % 3) * 0.1f, -40.0 + noise[i % 12], 500L * i)
+        val f = e.fit(10_000L)
+        assertNotNull(f)
+        assertEquals(0.0, f!!.ampDb, 0.0)
     }
 
     @Test

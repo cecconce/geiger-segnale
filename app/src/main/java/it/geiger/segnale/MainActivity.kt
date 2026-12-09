@@ -529,11 +529,13 @@ class MainActivity : Activity(), SensorEventListener {
         radar.blips = sources.values.filter { now - it.lastSeen < 15_000 }.mapNotNull { s ->
             val sc = scoreOf(s)
             if (onlySuspects && sc < 30 && s.id != targetId) return@mapNotNull null
-            val b = estimateOf(s, now)?.bearingDeg
+            val est = estimateOf(s, now)
             RadarView.Blip(
                 id = s.id,
-                angleDeg = b ?: 0f,
-                directionKnown = b != null,
+                angleDeg = est?.bearingDeg ?: 0f,
+                directionKnown = est != null,
+                confident = est?.confident ?: false,
+                uncertaintyDeg = est?.uncertaintyDeg ?: 0f,
                 meters = metersOf(s),
                 score = sc,
                 label = "${s.cls.kind.icon} ${s.cls.activity.label.ifBlank { s.cls.kind.label }}",
@@ -573,11 +575,13 @@ class MainActivity : Activity(), SensorEventListener {
                 val done = be?.coveredSectors(now)?.count { it } ?: 0
                 val fit = be?.fit(now)
                 // DIAGNOSI a schermo: quanto è netta la differenza davanti/dietro rispetto a quella che serve
-                val nums = if (fit == null) "" else "  [letture %d · buco %.0f° · diff %.1f/%.1f dB]"
-                    .format(fit.n, fit.gapDeg, 2 * fit.ampDb, 2 * fit.neededAmpDb)
+                val nums = if (fit == null || fit.gapDeg > 200f) ""
+                    else "  [differenza davanti/dietro %.1f dB, ne servono %.1f]".format(2 * fit.ampDb, 2 * fit.neededAmpDb)
                 if (done < 12) "Per la direzione: telefono davanti al petto, gira piano su te stesso. Giro: $done/12$nums"
-                else "Giro completo ma nessuna direzione netta$nums"
+                else "Giro completo ma segnale uguale in tutte le direzioni: spostati di qualche passo e rigira.$nums"
             }
+            f != null && estimateOf(f, now)?.confident == false ->
+                "Direzione PROBABILE (spicchio): vai da quella parte e rifai un giro per confermarla."
             f != null -> "Il puntino è la fonte: vai nella direzione della linea tratteggiata. Più clic = più vicino."
             mode == Mode.WIFI -> "Le reti WiFi si aggiornano lentamente (limite Android). Cerca gli hotspot dei telefoni."
             else -> "Cammina tra i banchi: il Geiger segue da solo il dispositivo sospetto più vicino."

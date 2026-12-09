@@ -39,6 +39,9 @@ class RadarView(context: Context) : View(context) {
         /** Gradi rispetto al Nord; ha senso solo se [directionKnown]. */
         val angleDeg: Float,
         val directionKnown: Boolean,
+        /** Direzione sicura (puntino pieno) o solo probabile (spicchio + anello vuoto). */
+        val confident: Boolean,
+        val uncertaintyDeg: Float,
         val meters: Double,
         val score: Int,
         val label: String,
@@ -116,6 +119,7 @@ class RadarView(context: Context) : View(context) {
         pathEffect = DashPathEffect(floatArrayOf(10f * d, 7f * d), 0f)
     }
     private val arcRect = RectF()
+    private val wedgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         cx = w / 2f
@@ -167,7 +171,6 @@ class RadarView(context: Context) : View(context) {
         c.drawPath(youPath, youPaint)
 
         c.drawCircle(cx, cy, radius, rimPaint)
-        drawCoverage(c)
         if (veryClose) {
             val pulse = (sin(now / 80.0) * 0.5 + 0.5).toFloat()
             alarmPaint.strokeWidth = (3f + 7f * pulse) * d
@@ -176,6 +179,7 @@ class RadarView(context: Context) : View(context) {
             alarmText.alpha = (150 + 105 * pulse).toInt()
             c.drawText("MOLTO VICINO", cx, cy + radius * 0.62f, alarmText)
         }
+        drawCoverage(c) // sopra l'allarme, così il giro si vede sempre
         postInvalidateOnAnimation()
     }
 
@@ -244,6 +248,14 @@ class RadarView(context: Context) : View(context) {
         val screenDeg = b.angleDeg - heading
         val a = Math.toRadians(screenDeg.toDouble())
         val r = radiusFor(b.meters)
+        if (!b.confident && b.followed) {
+            // Direzione probabile: spicchio largo quanto l'incertezza, dal centro fino alla distanza stimata
+            wedgePaint.color = colorFor(b)
+            wedgePaint.alpha = 55
+            val rr = r + 18f * d
+            arcRect.set(cx - rr, cy - rr, cx + rr, cy + rr)
+            c.drawArc(arcRect, screenDeg - 90f - b.uncertaintyDeg, 2 * b.uncertaintyDeg, true, wedgePaint)
+        }
         val x = cx + r * sin(a).toFloat()
         val y = cy - r * cos(a).toFloat()
         hitIds += b.id; hitX += x; hitY += y
@@ -264,6 +276,7 @@ class RadarView(context: Context) : View(context) {
         blipPaint.alpha = (40 * glow * fade).toInt(); c.drawCircle(x, y, core * 3f, blipPaint)
         blipPaint.alpha = (90 * glow * fade).toInt(); c.drawCircle(x, y, core * 1.8f, blipPaint)
         blipPaint.alpha = (255 * glow * fade).toInt()
+        if (!b.confident) { blipPaint.style = Paint.Style.STROKE; blipPaint.strokeWidth = 2.2f * d }
         c.drawCircle(x, y, core, blipPaint)
 
         if (b.selected || b.followed) {
@@ -278,7 +291,8 @@ class RadarView(context: Context) : View(context) {
             labelPaint.alpha = (230 * fade).toInt()
             val left = x > cx
             labelPaint.textAlign = if (left) Paint.Align.RIGHT else Paint.Align.LEFT
-            c.drawText(b.label, if (left) x - core - 6f * d else x + core + 6f * d, y - core - 4f * d, labelPaint)
+            val text = if (b.confident) b.label else "${b.label} · probabile"
+            c.drawText(text, if (left) x - core - 6f * d else x + core + 6f * d, y - core - 4f * d, labelPaint)
         }
     }
 

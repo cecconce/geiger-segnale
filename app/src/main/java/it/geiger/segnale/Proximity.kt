@@ -50,7 +50,12 @@ fun rssiToMeters(rssi: Double, rssiAt1m: Double, n: Double = 2.2): Double =
  */
 class BearingEstimator(private val windowMs: Long = 25_000, private val maxSamples: Int = 300) {
 
-    class Estimate(val bearingDeg: Float, val contrastDb: Double)
+    /**
+     * @param confident true = differenza davanti/dietro netta (puntino pieno);
+     *                  false = solo "direzione probabile" (spicchio di incertezza).
+     * @param uncertaintyDeg mezza larghezza dello spicchio, in gradi.
+     */
+    class Estimate(val bearingDeg: Float, val contrastDb: Double, val confident: Boolean, val uncertaintyDeg: Float)
 
     /** Risultato grezzo dell'adattamento, anche quando non basta per una direzione (diagnosi). */
     class Fit(val n: Int, val gapDeg: Float, val ampDb: Double, val sigmaDb: Double, val bearingDeg: Float) {
@@ -74,8 +79,12 @@ class BearingEstimator(private val windowMs: Long = 25_000, private val maxSampl
         val f = fit(now) ?: return null
         if (f.n < 6) return null
         if (f.gapDeg > 160f) return null // serve aver guardato in almeno ~200° di giro
-        if (f.ampDb < f.neededAmpDb) return null
-        return Estimate(f.bearingDeg, 2 * f.ampDb)
+        // Sotto questa soglia la "direzione" sarebbe solo rumore: meglio non disegnare niente
+        val weakNeed = max(0.75, f.sigmaDb * sqrt(2.0 / f.n))
+        if (f.ampDb < weakNeed) return null
+        // Incertezza angolare ≈ (errore sull'ampiezza) / ampiezza, in radianti
+        val unc = Math.toDegrees(f.sigmaDb * sqrt(2.0 / f.n) / f.ampDb).coerceIn(8.0, 60.0).toFloat()
+        return Estimate(f.bearingDeg, 2 * f.ampDb, f.ampDb >= f.neededAmpDb, unc)
     }
 
     /** Adatta RSSI(θ) ≈ a + c·cos θ + s·sin θ alle letture recenti; null se sono troppo poche. */
@@ -83,6 +92,10 @@ class BearingEstimator(private val windowMs: Long = 25_000, private val maxSampl
         prune(now)
         val n = time.size
         if (n < 3) return null
+        val gap = largestGapDeg()
+        // Con le letture tutte nella stessa direzione il sistema è quasi singolare e l'ampiezza
+        // "esplode" (visto sul telefono: 150914 dB). Lì non c'è niente da stimare.
+        if (gap > 200f) return Fit(n, gap, 0.0, 0.0, 0f)
 
         // Equazioni normali dei minimi quadrati per (a, c, s)
         val m = Array(3) { DoubleArray(3) }
@@ -105,7 +118,7 @@ class BearingEstimator(private val windowMs: Long = 25_000, private val maxSampl
         }
         val sigma = sqrt(rss / max(1, n - 3))
         val deg = ((Math.toDegrees(atan2(s, c)) + 360.0) % 360.0).toFloat()
-        return Fit(n, largestGapDeg(), amp, sigma, deg)
+        return Fit(n, gap, amp, sigma, deg)
     }
 
     /** Quali dei [sectors] settori di bussola hai già "guardato" (per disegnare il giro sul radar). */
