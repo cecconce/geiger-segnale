@@ -29,6 +29,7 @@ import android.os.ParcelUuid
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.util.Log
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -47,6 +48,8 @@ class MainActivity : Activity(), SensorEventListener {
 
     private enum class Mode { BLUETOOTH, WIFI }
 
+    private companion object { const val DIAG = "GeigerDiag" }
+
     private class Source(val id: String, now: Long) {
         var name = ""
         var rssi = -100
@@ -57,6 +60,8 @@ class MainActivity : Activity(), SensorEventListener {
         val kalman = RssiKalman()
         var filtered = -100.0
         val bearing = BearingTracker()
+        var readings = 0            // DIAGNOSI
+        var readingsAtLastLog = 0   // DIAGNOSI
         /** Angolo fittizio ma stabile, usato sul radar finché la direzione vera è ignota. */
         val pseudoAngle = ((id.hashCode() and 0x7fffffff) % 360).toFloat()
 
@@ -270,7 +275,23 @@ class MainActivity : Activity(), SensorEventListener {
         s.merge(cls, now)
         s.filtered = s.kalman.update(rssi.toDouble())
         s.bearing.add(heading, s.filtered, now)
-        if (id == followedId) updateGeiger(s)
+        s.readings++
+        if (id == followedId) {
+            updateGeiger(s)
+            Log.d(DIAG, "R id=${id.takeLast(5)} rssi=$rssi filt=%.1f head=%.0f pitch=%.0f roll=%.0f"
+                .format(s.filtered, heading, pitchDeg, rollDeg))
+        }
+    }
+
+    /** DIAGNOSI: una riga al secondo sulla fonte seguita. */
+    private fun logDiag(now: Long) {
+        val f = followedId?.let { sources[it] }
+        if (f == null) { Log.d(DIAG, "T nessuna fonte seguita, fonti=${sources.size}"); return }
+        val rate = f.readings - f.readingsAtLastLog
+        f.readingsAtLastLog = f.readings
+        Log.d(DIAG, "T id=${f.id.takeLast(5)} kind=${f.cls.kind} letture/s=$rate filt=%.1f head=%.0f rawAz=%.0f pitch=%.0f roll=%.0f %s bearing=%s auto=%s fonti=%d"
+            .format(f.filtered, heading, rawAzDeg, pitchDeg, rollDeg, f.bearing.debug(now),
+                f.bearing.bearing(now)?.let { "%.0f".format(it) } ?: "null", targetId == null, sources.size))
     }
 
     private fun updateGeiger(s: Source) {
@@ -302,7 +323,7 @@ class MainActivity : Activity(), SensorEventListener {
             }
             updateRadar(now)
             updateTexts(now)
-            if (tick % 4 == 0) refreshList()
+            if (tick % 4 == 0) { refreshList(); logDiag(now) }
             tick++
             handler.postDelayed(this, 250)
         }
@@ -347,12 +368,18 @@ class MainActivity : Activity(), SensorEventListener {
 
     private val rotM = FloatArray(9)
     private val orient = FloatArray(3)
+    private var rawAzDeg = 0f   // DIAGNOSI
+    private var pitchDeg = 0f   // DIAGNOSI
+    private var rollDeg = 0f    // DIAGNOSI
 
     override fun onSensorChanged(e: SensorEvent) {
         if (e.sensor.type != Sensor.TYPE_ROTATION_VECTOR) return
         SensorManager.getRotationMatrixFromVector(rotM, e.values)
         SensorManager.getOrientation(rotM, orient)
         val az = ((Math.toDegrees(orient[0].toDouble()).toFloat() + 360f) % 360f)
+        rawAzDeg = az
+        pitchDeg = Math.toDegrees(orient[1].toDouble()).toFloat()
+        rollDeg = Math.toDegrees(orient[2].toDouble()).toFloat()
         // media "circolare": passare da 359° a 1° non deve far fare un giro all'indietro
         val diff = ((az - heading + 540f) % 360f) - 180f
         heading = (heading + 0.25f * diff + 360f) % 360f

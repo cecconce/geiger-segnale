@@ -78,5 +78,14 @@ class BearingTracker(private val bins: Int = 36, private val maxAgeMs: Long = 20
         return (bestBin + 0.5f) * 360f / bins
     }
 
+    /** DIAGNOSI: spicchi coperti e differenza max-min tra gli spicchi (dB). */
+    fun debug(now: Long): String {
+        var n = 0
+        var lo = Double.POSITIVE_INFINITY
+        var hi = Double.NEGATIVE_INFINITY
+        for (b in 0 until bins) if (fresh(b, now)) { n++; lo = min(lo, level[b]); hi = max(hi, level[b]) }
+        return if (n == 0) "cov=0/$bins" else "cov=$n/$bins spread=%.1f".format(hi - lo)
+    }
+
     private fun fresh(b: Int, now: Long) = !level[b].isNaN() && now - time[b] <= maxAgeMs
 }
