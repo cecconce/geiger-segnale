@@ -15,8 +15,8 @@ auricolari usati durante una verifica**.
 
 ## Come si usa in aula
 
-1. **Ad aula vuota**: premi *Memorizza aula*. Proiettore, LIM e il tuo telefono verranno ignorati
-   (tieni premuto per azzerare).
+1. **Ad aula vuota**: premi *Aula vuota*. Proiettore, LIM, il tuo telefono e i tuoi auricolari
+   verranno ignorati (tieni premuto il pulsante per azzerare).
 2. **Calibra 1 m** (una volta): tocca una fonte, mettila a 1 m dal telefono e premi il pulsante.
    Un beacon iBeacon/Eddystone non ne ha bisogno: dichiara da solo la sua potenza a 1 m.
 3. Cammina tra i banchi: in **AUTO** il Geiger segue da solo il dispositivo sospetto più vicino.
@@ -42,7 +42,7 @@ l'app prova a riagganciare il bersaglio quando succede.
 ## Privacy e regole
 
 L'app ascolta solo pacchetti che i dispositivi trasmettono a tutti, non si collega a niente, non salva
-nulla sui dispositivi altrui (solo gli indirizzi di quelli fissi dell'aula, se premi *Memorizza aula*).
+nulla sui dispositivi altrui (solo gli indirizzi di quelli fissi dell'aula, se premi *Aula vuota*).
 Disturbare le comunicazioni (jammer) è invece vietato. Conviene comunque avvisare la classe che durante
 le verifiche si usa un rilevatore.
 

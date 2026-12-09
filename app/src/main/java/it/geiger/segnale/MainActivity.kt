@@ -32,6 +32,7 @@ import android.os.VibratorManager
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -123,6 +124,20 @@ class MainActivity : Activity(), SensorEventListener {
             setPadding(dp(10), dp(28), dp(10), dp(6))
             setBackgroundColor(Color.rgb(10, 13, 10))
         }
+        // Da Android 15 le app vengono disegnate anche sotto barra di stato e barra dei gesti:
+        // senza questo, la prima riga di pulsanti finisce sotto l'orologio e non si tocca.
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            val top: Int
+            val bottom: Int
+            if (Build.VERSION.SDK_INT >= 30) {
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                top = bars.top; bottom = bars.bottom
+            } else {
+                top = insets.systemWindowInsetTop; bottom = insets.systemWindowInsetBottom
+            }
+            v.setPadding(dp(10), top + dp(4), dp(10), bottom + dp(2))
+            insets
+        }
         val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         btnBt = smallButton("Bluetooth") { switchMode(Mode.BLUETOOTH) }
         btnWifi = smallButton("WiFi") { switchMode(Mode.WIFI) }
@@ -154,7 +169,7 @@ class MainActivity : Activity(), SensorEventListener {
         val actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         btnSound = smallButton("") { toggleSound() }
         val btnCal = smallButton("Calibra 1 m") { calibrate() }
-        val btnBase = smallButton("Memorizza aula") { memorizeRoom() }
+        val btnBase = smallButton("Aula vuota") { memorizeRoom() }
         btnBase.setOnLongClickListener { baseline.clear(); saveBaseline(); flash("Aula dimenticata."); true }
         for (b in listOf(btnSound, btnCal, btnBase)) actionRow.addView(b, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         root.addView(actionRow)
