@@ -35,11 +35,11 @@ fun updateVeryClose(wasClose: Boolean, meters: Double): Boolean =
  * TODO (tocca a te!): questa è una versione base. Sei tu che conosci l'aula: decidi i pesi.
  * Domande da farti:
  *  - Un paio di AirPods con la custodia aperta è sospetto quanto un telefono?
- *  - Uno smartwatch al polso (Activity.ON_WRIST) va trattato come un telefono?
+ *  - Uno smartwatch al polso (Usage.ON_WRIST) va trattato come un telefono?
  *  - La distanza deve contare? (es. +10 se è a meno di 1 m da un banco)
  *  - "SCHERMO ACCESO" e "IN CHIAMATA" valgono uguale?
  */
-fun suspicionScore(kind: Kind, activity: Activity, meters: Double, inBaseline: Boolean): Int {
+fun suspicionScore(kind: Kind, activity: Usage, meters: Double, inBaseline: Boolean): Int {
     if (inBaseline) return 0
     var s = when (kind) {
         Kind.PHONE -> 50

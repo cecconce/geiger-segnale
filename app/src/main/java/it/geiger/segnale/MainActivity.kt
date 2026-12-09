@@ -64,9 +64,9 @@ class MainActivity : Activity(), SensorEventListener {
             val kind = if (c.kind != Kind.OTHER) c.kind else cls.kind
             val vendor = c.vendor.ifBlank { cls.vendor }
             val act = when {
-                c.activity != Activity.UNKNOWN -> { activityTime = now; c.activity }
+                c.activity != Usage.UNKNOWN -> { activityTime = now; c.activity }
                 now - activityTime < 8_000 -> cls.activity // l'ultimo stato vale ancora per 8 s
-                else -> Activity.UNKNOWN
+                else -> Usage.UNKNOWN
             }
             cls = Classification(kind, vendor, act, c.rssiAt1m ?: cls.rssiAt1m)
         }

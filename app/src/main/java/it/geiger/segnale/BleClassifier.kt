@@ -16,7 +16,7 @@ enum class Kind(val label: String, val icon: String) {
  * Cosa sta facendo il dispositivo, quando la sua pubblicità BLE lo rivela.
  * [rank] serve a tenere lo stato più "forte" se lo stesso pacchetto ne contiene più d'uno.
  */
-enum class Activity(val label: String, val inUse: Boolean, val rank: Int) {
+enum class Usage(val label: String, val inUse: Boolean, val rank: Int) {
     UNKNOWN("", false, 0),
     IDLE("schermo spento", false, 1),
     ON_WRIST("al polso", false, 2),
@@ -33,7 +33,7 @@ enum class Activity(val label: String, val inUse: Boolean, val rank: Int) {
 data class Classification(
     val kind: Kind,
     val vendor: String,
-    val activity: Activity = Activity.UNKNOWN,
+    val activity: Usage = Usage.UNKNOWN,
     /** RSSI atteso a 1 m, se la fonte lo dichiara (beacon iBeacon/Eddystone). */
     val rssiAt1m: Int? = null,
 )
@@ -83,7 +83,7 @@ object BleClassifier {
 
         var kind: Kind? = null
         var vendor = "Apple"
-        var act = Activity.UNKNOWN
+        var act = Usage.UNKNOWN
         var i = 0
         while (i + 1 < d.size) {
             val type = u(d[i])
@@ -93,20 +93,20 @@ object BleClassifier {
             when (type) {
                 0x10 -> if (len >= 1) { // Nearby Info: i 4 bit bassi del primo byte sono l'"action code"
                     val a = nearbyAction(u(d[p]) and 0x0F)
-                    if (a == Activity.ON_WRIST) { kind = Kind.WATCH; vendor = "Apple Watch" }
+                    if (a == Usage.ON_WRIST) { kind = Kind.WATCH; vendor = "Apple Watch" }
                     else if (kind == null) { kind = Kind.PHONE; vendor = "iPhone / iPad" }
                     act = stronger(act, a)
                 }
                 0x0C -> { // Handoff: l'utente sta usando un'app (o ha fatto copia/incolla)
                     if (kind == null) { kind = Kind.PHONE; vendor = "iPhone / iPad / Mac" }
-                    act = stronger(act, Activity.HANDOFF)
+                    act = stronger(act, Usage.HANDOFF)
                 }
-                0x0E -> { kind = Kind.PHONE; vendor = "iPhone (hotspot)"; act = stronger(act, Activity.HOTSPOT) }
+                0x0E -> { kind = Kind.PHONE; vendor = "iPhone (hotspot)"; act = stronger(act, Usage.HOTSPOT) }
                 0x07 -> { kind = Kind.EARBUDS; vendor = "AirPods / Beats" }
                 0x0B -> { kind = Kind.WATCH; vendor = "Apple Watch" }
                 0x05 -> { // AirDrop: si vede quando il pannello di condivisione è aperto
                     if (kind == null) { kind = Kind.PHONE; vendor = "Apple (AirDrop)" }
-                    act = stronger(act, Activity.RECENT)
+                    act = stronger(act, Usage.RECENT)
                 }
                 0x12 -> if (kind == null) { kind = Kind.TRACKER; vendor = "Find My (AirTag / offline)" }
                 0x09, 0x0A -> if (kind == null) { kind = Kind.COMPUTER; vendor = "AirPlay" }
@@ -117,16 +117,16 @@ object BleClassifier {
     }
 
     /** Tabella degli action code di Nearby Info (furiousMAC/continuity, messages/nearby_info.md). */
-    private fun nearbyAction(code: Int): Activity = when (code) {
-        0x03 -> Activity.IDLE
-        0x05 -> Activity.AUDIO
-        0x07 -> Activity.SCREEN_ON
-        0x09 -> Activity.VIDEO
-        0x0A -> Activity.ON_WRIST
-        0x0B -> Activity.RECENT
-        0x0D -> Activity.DRIVING
-        0x0E -> Activity.CALL
-        else -> Activity.UNKNOWN
+    private fun nearbyAction(code: Int): Usage = when (code) {
+        0x03 -> Usage.IDLE
+        0x05 -> Usage.AUDIO
+        0x07 -> Usage.SCREEN_ON
+        0x09 -> Usage.VIDEO
+        0x0A -> Usage.ON_WRIST
+        0x0B -> Usage.RECENT
+        0x0D -> Usage.DRIVING
+        0x0E -> Usage.CALL
+        else -> Usage.UNKNOWN
     }
 
     /** Eddystone: UID/URL dichiarano la potenza a 0 m; a 1 m si perdono circa 41 dB. */
@@ -171,10 +171,10 @@ object BleClassifier {
     /** Una rete WiFi col nome di un telefono è quasi sempre un hotspot personale. */
     fun classifyWifi(ssid: String): Classification {
         val n = ssid.lowercase()
-        return if (hotspotWords.any { it in n }) Classification(Kind.PHONE, "Hotspot", Activity.HOTSPOT)
+        return if (hotspotWords.any { it in n }) Classification(Kind.PHONE, "Hotspot", Usage.HOTSPOT)
         else Classification(Kind.WIFI, "Access point")
     }
 
-    private fun stronger(a: Activity, b: Activity) = if (b.rank > a.rank) b else a
+    private fun stronger(a: Usage, b: Usage) = if (b.rank > a.rank) b else a
     private fun u(b: Byte) = b.toInt() and 0xFF
 }
