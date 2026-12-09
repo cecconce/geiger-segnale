@@ -9,6 +9,7 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
+import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.SweepGradient
 import android.graphics.Typeface
@@ -26,14 +27,16 @@ import kotlin.math.sin
  * Schermo radar a fosfori verdi.
  * - In alto c'è sempre la direzione verso cui stai guardando (la corona della bussola ruota).
  * - Il raggio è la distanza stimata, in scala logaritmica (i primi metri sono i più importanti).
- * - Le fonti con direzione nota sono puntini pieni; quelle senza direzione sono anelli vuoti
- *   messi a un angolo fisso ma fittizio (finché non fai un giro su te stesso).
+ * - Un puntino compare SOLO quando la direzione è stata davvero stimata (giro su te stesso).
+ *   Prima, la fonte seguita è un anello tratteggiato alla sua distanza: "è a ~2 m, ma non so dove".
+ *   (Mettere un puntino a un angolo inventato sembrerebbe una posizione, e ingannerebbe.)
+ * - Sul bordo, gli archi accesi mostrano in quali direzioni hai già guardato durante il giro.
  */
 class RadarView(context: Context) : View(context) {
 
     class Blip(
         val id: String,
-        /** Gradi: rispetto al Nord se [directionKnown], altrimenti angolo fittizio sullo schermo. */
+        /** Gradi rispetto al Nord; ha senso solo se [directionKnown]. */
         val angleDeg: Float,
         val directionKnown: Boolean,
         val meters: Double,
@@ -50,6 +53,8 @@ class RadarView(context: Context) : View(context) {
     var veryClose = false
     var maxMeters = 12.0
     var onBlipTap: ((String) -> Unit)? = null
+    /** Settori di bussola (riferiti al Nord) già coperti nel giro per la fonte seguita. */
+    var coverage: BooleanArray? = null
 
     private val d = resources.displayMetrics.density
     private val sweepSpeed = 120f // gradi al secondo: un giro ogni 3 s
@@ -103,6 +108,14 @@ class RadarView(context: Context) : View(context) {
     }
     private val youPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(150, 255, 180) }
     private val youPath = Path()
+    private val coverPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = 5f * d
+    }
+    private val unknownRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = 2.5f * d
+        pathEffect = DashPathEffect(floatArrayOf(10f * d, 7f * d), 0f)
+    }
+    private val arcRect = RectF()
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         cx = w / 2f
@@ -154,6 +167,7 @@ class RadarView(context: Context) : View(context) {
         c.drawPath(youPath, youPaint)
 
         c.drawCircle(cx, cy, radius, rimPaint)
+        drawCoverage(c)
         if (veryClose) {
             val pulse = (sin(now / 80.0) * 0.5 + 0.5).toFloat()
             alarmPaint.strokeWidth = (3f + 7f * pulse) * d
@@ -189,8 +203,45 @@ class RadarView(context: Context) : View(context) {
         }
     }
 
+    /** Archi sul bordo: verdi dove hai già guardato durante il giro, arancioni dove manca. */
+    private fun drawCoverage(c: Canvas) {
+        val cov = coverage ?: return
+        val step = 360f / cov.size
+        val r = radius - 3f * d
+        arcRect.set(cx - r, cy - r, cx + r, cy + r)
+        for (k in cov.indices) {
+            coverPaint.color = if (cov[k]) Color.argb(230, 90, 255, 140) else Color.argb(110, 255, 130, 50)
+            // settore k = gradi [k·step, (k+1)·step) dal Nord; sullo schermo si toglie heading,
+            // e gli archi del Canvas partono da Est, quindi −90°
+            c.drawArc(arcRect, k * step - heading - 90f + 2f, step - 4f, false, coverPaint)
+        }
+    }
+
+    private fun colorFor(b: Blip) = when {
+        b.inBaseline -> Color.rgb(110, 135, 118)
+        b.score >= 60 -> Color.rgb(255, 70, 60)
+        b.score >= 30 -> Color.rgb(255, 190, 60)
+        else -> Color.rgb(90, 255, 140)
+    }
+
     private fun drawBlip(c: Canvas, b: Blip, now: Long) {
-        val screenDeg = if (b.directionKnown) b.angleDeg - heading else b.angleDeg
+        if (!b.directionKnown) {
+            // Direzione ignota: niente puntino inventato. Solo la fonte seguita compare,
+            // come anello tratteggiato alla sua distanza ("è qui intorno, a ~X m").
+            if (b.followed) {
+                val r = radiusFor(b.meters)
+                val pulse = (sin(now / 220.0) * 0.5 + 0.5).toFloat()
+                unknownRing.color = colorFor(b)
+                unknownRing.alpha = (110 + 120 * pulse).toInt()
+                c.drawCircle(cx, cy, r, unknownRing)
+                labelPaint.color = colorFor(b)
+                labelPaint.alpha = 230
+                labelPaint.textAlign = Paint.Align.CENTER
+                c.drawText("${b.label} · direzione ?", cx, cy + r + 14f * d, labelPaint)
+            }
+            return
+        }
+        val screenDeg = b.angleDeg - heading
         val a = Math.toRadians(screenDeg.toDouble())
         val r = radiusFor(b.meters)
         val x = cx + r * sin(a).toFloat()
@@ -200,16 +251,11 @@ class RadarView(context: Context) : View(context) {
         // Bagliore residuo: massimo quando il fascio è appena passato, poi sfuma (come i fosfori veri)
         val delta = ((sweep - screenDeg) % 360f + 360f) % 360f
         val glow = (0.25 + 0.75 * exp(-(delta / sweepSpeed) / 1.1)).toFloat()
-        val base = when {
-            b.inBaseline -> Color.rgb(110, 135, 118)
-            b.score >= 60 -> Color.rgb(255, 70, 60)
-            b.score >= 30 -> Color.rgb(255, 190, 60)
-            else -> Color.rgb(90, 255, 140)
-        }
+        val base = colorFor(b)
         val fade = if (b.stale) 0.35f else 1f
         val core = (3.5f + b.score / 100f * 3.5f + if (b.followed) 2f else 0f) * d
 
-        if (b.followed && b.directionKnown) {
+        if (b.followed) {
             bearingLine.color = base; bearingLine.alpha = (160 * fade).toInt()
             c.drawLine(cx, cy, x, y, bearingLine)
         }
@@ -218,7 +264,6 @@ class RadarView(context: Context) : View(context) {
         blipPaint.alpha = (40 * glow * fade).toInt(); c.drawCircle(x, y, core * 3f, blipPaint)
         blipPaint.alpha = (90 * glow * fade).toInt(); c.drawCircle(x, y, core * 1.8f, blipPaint)
         blipPaint.alpha = (255 * glow * fade).toInt()
-        if (!b.directionKnown) { blipPaint.style = Paint.Style.STROKE; blipPaint.strokeWidth = 2f * d }
         c.drawCircle(x, y, core, blipPaint)
 
         if (b.selected || b.followed) {

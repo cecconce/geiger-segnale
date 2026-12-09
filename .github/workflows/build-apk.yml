@@ -9,7 +9,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - run: chmod +x gradlew && (./gradlew assembleDebug || (sleep 60 && ./gradlew assembleDebug) || (sleep 120 && ./gradlew assembleDebug))
+      - run: chmod +x gradlew && (./gradlew testDebugUnitTest assembleDebug || (sleep 60 && ./gradlew testDebugUnitTest assembleDebug) || (sleep 120 && ./gradlew testDebugUnitTest assembleDebug))
       - uses: actions/upload-artifact@v4
         with:
           name: geiger-segnale-apk

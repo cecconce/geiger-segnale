@@ -1,9 +1,13 @@
 package it.geiger.segnale
 
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Filtro di Kalman 1D sull'RSSI.
@@ -37,55 +41,117 @@ fun rssiToMeters(rssi: Double, rssiAt1m: Double, n: Double = 2.2): Double =
  * tenendo il telefono davanti al petto e girando su se stessi, il corpo blocca
  * il segnale che arriva da dietro, quindi l'RSSI è massimo quando si guarda verso la fonte.
  *
- * Per ogni fonte teniamo l'RSSI medio in 36 spicchi di bussola da 10°.
+ * Perché non a "spicchi": sul telefono vero arrivano solo 1–3 pacchetti al secondo per fonte,
+ * quindi in un giro di 10–15 s si hanno 10–40 letture sparse. Invece di riempire 36 spicchi,
+ * adattiamo a tutte le letture la curva  RSSI(θ) ≈ a + c·cos θ + s·sin θ  (minimi quadrati):
+ * il massimo della curva è la direzione, e bastano ~6 letture distribuite sul giro.
+ * Si usano gli RSSI grezzi: quelli filtrati arrivano in ritardo e sposterebbero la direzione
+ * nel verso in cui stai girando.
  */
-class BearingTracker(private val bins: Int = 36, private val maxAgeMs: Long = 20_000) {
-    private val level = DoubleArray(bins) { Double.NaN }
-    private val time = LongArray(bins)
+class BearingEstimator(private val windowMs: Long = 25_000, private val maxSamples: Int = 300) {
+
+    class Estimate(val bearingDeg: Float, val contrastDb: Double)
+
+    private val head = ArrayDeque<Float>()
+    private val level = ArrayDeque<Double>()
+    private val time = ArrayDeque<Long>()
 
     fun add(headingDeg: Float, rssi: Double, now: Long) {
-        val b = (((headingDeg / 360f) * bins).toInt() % bins + bins) % bins
-        val stale = level[b].isNaN() || now - time[b] > maxAgeMs
-        level[b] = if (stale) rssi else level[b] + 0.4 * (rssi - level[b])
-        time[b] = now
+        head.addLast(((headingDeg % 360f) + 360f) % 360f)
+        level.addLast(rssi)
+        time.addLast(now)
+        while (time.size > maxSamples) drop()
     }
 
-    /** Direzione in gradi rispetto al Nord, oppure null se non hai ancora girato abbastanza. */
-    fun bearing(now: Long): Float? {
-        var covered = 0
-        for (b in 0 until bins) if (fresh(b, now)) covered++
-        if (covered < bins * 2 / 3) return null // serve almeno un giro di ~240°
+    /** Direzione rispetto al Nord, oppure null se il giro non basta o il segnale è piatto. */
+    fun estimate(now: Long): Estimate? {
+        prune(now)
+        val n = time.size
+        if (n < 6) return null
+        if (largestGapDeg() > 160f) return null // serve aver guardato in almeno ~200° di giro
 
-        var bestScore = Double.NEGATIVE_INFINITY
-        var bestBin = -1
-        var lo = Double.POSITIVE_INFINITY
-        var hi = Double.NEGATIVE_INFINITY
-        for (b in 0 until bins) {
-            // media pesata sugli spicchi vicini: un singolo picco casuale non basta
-            var sum = 0.0
-            var w = 0.0
-            for (k in -2..2) {
-                val j = (b + k + bins) % bins
-                if (fresh(j, now)) { val wk = 3.0 - abs(k); sum += wk * level[j]; w += wk }
+        // Equazioni normali dei minimi quadrati per (a, c, s)
+        val m = Array(3) { DoubleArray(3) }
+        val v = DoubleArray(3)
+        for (i in 0 until n) {
+            val t = Math.toRadians(head[i].toDouble())
+            val row = doubleArrayOf(1.0, cos(t), sin(t))
+            for (r in 0..2) {
+                v[r] += row[r] * level[i]
+                for (k in 0..2) m[r][k] += row[r] * row[k]
             }
-            if (w == 0.0) continue
-            val s = sum / w
-            if (s > bestScore) { bestScore = s; bestBin = b }
-            lo = min(lo, s); hi = max(hi, s)
         }
-        // senza almeno 4 dB di differenza tra davanti e dietro la direzione non è affidabile
-        if (bestBin < 0 || hi - lo < 4.0) return null
-        return (bestBin + 0.5f) * 360f / bins
+        val (a, c, s) = solve3(m, v) ?: return null
+        val amp = hypot(c, s)
+        var rss = 0.0
+        for (i in 0 until n) {
+            val t = Math.toRadians(head[i].toDouble())
+            val r = level[i] - (a + c * cos(t) + s * sin(t))
+            rss += r * r
+        }
+        val sigma = sqrt(rss / max(1, n - 3))
+        // La differenza davanti/dietro deve essere netta rispetto al "ballo" dell'RSSI
+        if (amp < 1.5 || amp < 1.5 * sigma * sqrt(2.0 / n)) return null
+        val deg = ((Math.toDegrees(atan2(s, c)) + 360.0) % 360.0).toFloat()
+        return Estimate(deg, 2 * amp)
     }
 
-    /** DIAGNOSI: spicchi coperti e differenza max-min tra gli spicchi (dB). */
+    /** Quali dei [sectors] settori di bussola hai già "guardato" (per disegnare il giro sul radar). */
+    fun coveredSectors(now: Long, sectors: Int = 12): BooleanArray {
+        prune(now)
+        val out = BooleanArray(sectors)
+        for (h in head) out[((h / 360f * sectors).toInt()).coerceIn(0, sectors - 1)] = true
+        return out
+    }
+
+    /** DIAGNOSI */
     fun debug(now: Long): String {
-        var n = 0
-        var lo = Double.POSITIVE_INFINITY
-        var hi = Double.NEGATIVE_INFINITY
-        for (b in 0 until bins) if (fresh(b, now)) { n++; lo = min(lo, level[b]); hi = max(hi, level[b]) }
-        return if (n == 0) "cov=0/$bins" else "cov=$n/$bins spread=%.1f".format(hi - lo)
+        val e = estimate(now)
+        return "n=${time.size} gap=%.0f cov=%d/12 %s".format(
+            if (time.isEmpty()) 360f else largestGapDeg(), coveredSectors(now).count { it },
+            e?.let { "dir=%.0f contrasto=%.1f".format(it.bearingDeg, it.contrastDb) } ?: "dir=null",
+        )
     }
 
-    private fun fresh(b: Int, now: Long) = !level[b].isNaN() && now - time[b] <= maxAgeMs
+    /** Il buco più grande (in gradi) tra le direzioni in cui hai letto il segnale. */
+    private fun largestGapDeg(): Float {
+        val sorted = head.sorted()
+        var gap = sorted.first() + 360f - sorted.last()
+        for (i in 1 until sorted.size) gap = max(gap, sorted[i] - sorted[i - 1])
+        return gap
+    }
+
+    private fun prune(now: Long) {
+        while (time.isNotEmpty() && now - time.first() > windowMs) drop()
+    }
+
+    private fun drop() { head.removeFirst(); level.removeFirst(); time.removeFirst() }
+}
+
+/** Risolve un sistema 3×3 (eliminazione di Gauss con pivot); null se è singolare. */
+private fun solve3(m: Array<DoubleArray>, v: DoubleArray): DoubleArray? {
+    val a = Array(3) { r -> doubleArrayOf(m[r][0], m[r][1], m[r][2], v[r]) }
+    for (col in 0..2) {
+        val p = (col..2).maxByOrNull { abs(a[it][col]) }!!
+        if (abs(a[p][col]) < 1e-9) return null
+        val tmp = a[col]; a[col] = a[p]; a[p] = tmp
+        for (r in 0..2) if (r != col) {
+            val f = a[r][col] / a[col][col]
+            for (k in col..3) a[r][k] -= f * a[col][k]
+        }
+    }
+    return DoubleArray(3) { a[it][3] / a[it][it] }
+}
+
+/**
+ * Direzione verso cui "guardi" (gradi dal Nord), dalla matrice di rotazione del sensore.
+ * Somma la direzione del bordo alto (asse Y) e quella del retro (asse −Z) proiettate in orizzontale:
+ * col telefono piatto conta il bordo alto, col telefono in piedi davanti a te conta il retro,
+ * e a metà strada puntano tutte e due in avanti. Così non c'è il blocco cardanico che
+ * SensorManager.getOrientation ha quando il telefono è verticale.
+ */
+fun headingFromRotation(r: FloatArray): Float {
+    val x = r[1] - r[2] // componente Est
+    val y = r[4] - r[5] // componente Nord
+    return ((Math.toDegrees(atan2(x.toDouble(), y.toDouble())).toFloat() + 360f) % 360f)
 }

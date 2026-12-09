@@ -59,11 +59,8 @@ class MainActivity : Activity(), SensorEventListener {
         var activityTime = 0L
         val kalman = RssiKalman()
         var filtered = -100.0
-        val bearing = BearingTracker()
         var readings = 0            // DIAGNOSI
         var readingsAtLastLog = 0   // DIAGNOSI
-        /** Angolo fittizio ma stabile, usato sul radar finché la direzione vera è ignota. */
-        val pseudoAngle = ((id.hashCode() and 0x7fffffff) % 360).toFloat()
 
         /** Unisce la nuova classificazione senza perdere quella vecchia per un pacchetto "anonimo". */
         fun merge(c: Classification, now: Long) {
@@ -87,6 +84,12 @@ class MainActivity : Activity(), SensorEventListener {
     private var onlySuspects = false
     private var veryClose = false
     private var heading = 0f
+    /**
+     * Letture per la direzione, per dispositivo *fisico*: gli auricolari usano più indirizzi
+     * (uno per auricolare, e cambiano nel tempo) ma hanno lo stesso nome, così il giro non riparte da zero.
+     */
+    private val bearings = HashMap<String, BearingEstimator>()
+    private var followedKey: String? = null
     private var lastVibration = 0L
     private var hintOverride: String? = null
     private var hintUntil = 0L
@@ -274,14 +277,15 @@ class MainActivity : Activity(), SensorEventListener {
         s.lastSeen = now
         s.merge(cls, now)
         s.filtered = s.kalman.update(rssi.toDouble())
-        s.bearing.add(heading, s.filtered, now)
+        // RSSI grezzo: quello filtrato arriva in ritardo e sposterebbe la direzione
+        bearings.getOrPut(keyOf(s)) { BearingEstimator() }.add(heading, rssi.toDouble(), now)
         s.readings++
-        if (id == followedId) {
-            updateGeiger(s)
-            Log.d(DIAG, "R id=${id.takeLast(5)} rssi=$rssi filt=%.1f head=%.0f pitch=%.0f roll=%.0f"
-                .format(s.filtered, heading, pitchDeg, rollDeg))
-        }
+        if (id == followedId) updateGeiger(s)
     }
+
+    private fun keyOf(s: Source) = if (s.name.isNotBlank()) "n:${s.name}" else "i:${s.id}"
+
+    private fun estimateOf(s: Source, now: Long) = bearings[keyOf(s)]?.estimate(now)
 
     /** DIAGNOSI: una riga al secondo sulla fonte seguita. */
     private fun logDiag(now: Long) {
@@ -289,9 +293,9 @@ class MainActivity : Activity(), SensorEventListener {
         if (f == null) { Log.d(DIAG, "T nessuna fonte seguita, fonti=${sources.size}"); return }
         val rate = f.readings - f.readingsAtLastLog
         f.readingsAtLastLog = f.readings
-        Log.d(DIAG, "T id=${f.id.takeLast(5)} kind=${f.cls.kind} letture/s=$rate filt=%.1f head=%.0f rawAz=%.0f pitch=%.0f roll=%.0f %s bearing=%s auto=%s fonti=%d"
-            .format(f.filtered, heading, rawAzDeg, pitchDeg, rollDeg, f.bearing.debug(now),
-                f.bearing.bearing(now)?.let { "%.0f".format(it) } ?: "null", targetId == null, sources.size))
+        Log.d(DIAG, "T id=${f.id.takeLast(5)} kind=${f.cls.kind} letture/s=$rate filt=%.1f head=%.0f pitch=%.0f roll=%.0f %s auto=%s fonti=%d"
+            .format(f.filtered, heading, pitchDeg, rollDeg, bearings[keyOf(f)]?.debug(now) ?: "-",
+                targetId == null, sources.size))
     }
 
     private fun updateGeiger(s: Source) {
@@ -306,6 +310,10 @@ class MainActivity : Activity(), SensorEventListener {
         override fun run() {
             val now = System.currentTimeMillis()
             sources.values.removeAll { now - it.lastSeen > 25_000 && it.id != targetId }
+            if (tick % 20 == 0) {
+                val live = sources.values.map { keyOf(it) }.toSet()
+                bearings.keys.retainAll(live)
+            }
             if (mode == Mode.WIFI) {
                 if (tick % 3 == 0) pollConnectedWifi()
                 if (tick % 16 == 0) wifi?.startScan()
@@ -334,16 +342,26 @@ class MainActivity : Activity(), SensorEventListener {
      * Cambia solo se un'altra è più forte di almeno 3 dB, per non saltare avanti e indietro.
      */
     private fun chooseFollowed(now: Long) {
-        if (targetId != null) { followedId = targetId; return }
+        val chosen = targetId
+        if (chosen != null) {
+            followedId = chosen
+            followedKey = sources[chosen]?.let { keyOf(it) }
+            return
+        }
         val candidates = sources.values.filter { now - it.lastSeen < 5_000 && scoreOf(it) >= 40 }
         val best = candidates.maxByOrNull { it.filtered }
+        // "attuale" = la stessa fonte, oppure un altro indirizzo dello stesso dispositivo
         val current = followedId?.let { sources[it] }?.takeIf { it in candidates }
-        followedId = when {
+            ?: candidates.filter { keyOf(it) == followedKey }.maxByOrNull { it.filtered }
+        val next = when {
             best == null -> null
-            current == null -> best.id
-            best.filtered > current.filtered + 3 -> best.id
-            else -> current.id
+            current == null -> best
+            keyOf(best) == keyOf(current) -> best // stesso dispositivo: la direzione è condivisa
+            best.filtered > current.filtered + 3 -> best
+            else -> current
         }
+        followedId = next?.id
+        followedKey = next?.let { keyOf(it) }
     }
 
     /**
@@ -368,16 +386,14 @@ class MainActivity : Activity(), SensorEventListener {
 
     private val rotM = FloatArray(9)
     private val orient = FloatArray(3)
-    private var rawAzDeg = 0f   // DIAGNOSI
     private var pitchDeg = 0f   // DIAGNOSI
     private var rollDeg = 0f    // DIAGNOSI
 
     override fun onSensorChanged(e: SensorEvent) {
         if (e.sensor.type != Sensor.TYPE_ROTATION_VECTOR) return
         SensorManager.getRotationMatrixFromVector(rotM, e.values)
-        SensorManager.getOrientation(rotM, orient)
-        val az = ((Math.toDegrees(orient[0].toDouble()).toFloat() + 360f) % 360f)
-        rawAzDeg = az
+        SensorManager.getOrientation(rotM, orient) // solo per il log di diagnosi (inclinazione)
+        val az = headingFromRotation(rotM)
         pitchDeg = Math.toDegrees(orient[1].toDouble()).toFloat()
         rollDeg = Math.toDegrees(orient[2].toDouble()).toFloat()
         // media "circolare": passare da 359° a 1° non deve far fare un giro all'indietro
@@ -487,13 +503,15 @@ class MainActivity : Activity(), SensorEventListener {
     private fun updateRadar(now: Long) {
         radar.heading = heading
         radar.veryClose = veryClose
+        val f = followedId?.let { sources[it] }
+        radar.coverage = f?.let { bearings[keyOf(it)]?.coveredSectors(now) }
         radar.blips = sources.values.filter { now - it.lastSeen < 15_000 }.mapNotNull { s ->
             val sc = scoreOf(s)
             if (onlySuspects && sc < 30 && s.id != targetId) return@mapNotNull null
-            val b = s.bearing.bearing(now)
+            val b = estimateOf(s, now)?.bearingDeg
             RadarView.Blip(
                 id = s.id,
-                angleDeg = b ?: s.pseudoAngle,
+                angleDeg = b ?: 0f,
                 directionKnown = b != null,
                 meters = metersOf(s),
                 score = sc,
@@ -529,9 +547,12 @@ class MainActivity : Activity(), SensorEventListener {
         hintText.text = when {
             hintOverride != null && now < hintUntil -> hintOverride
             veryClose -> "MOLTO VICINO: controlla banchi, astucci, tasche e zaini qui intorno."
-            f != null && f.bearing.bearing(now) == null ->
-                "Direzione: tieni il telefono piatto davanti al petto e gira piano su te stesso (360°)."
-            f != null -> "Segui la linea tratteggiata sul radar: più clic = più vicino."
+            f != null && estimateOf(f, now) == null -> {
+                val done = bearings[keyOf(f)]?.coveredSectors(now)?.count { it } ?: 0
+                if (done < 12) "Per la direzione: telefono davanti al petto, gira piano su te stesso. Giro: $done/12"
+                else "Giro completo ma nessuna direzione netta: riprova più lentamente o spostati di qualche passo."
+            }
+            f != null -> "Il puntino è la fonte: vai nella direzione della linea tratteggiata. Più clic = più vicino."
             mode == Mode.WIFI -> "Le reti WiFi si aggiornano lentamente (limite Android). Cerca gli hotspot dei telefoni."
             else -> "Cammina tra i banchi: il Geiger segue da solo il dispositivo sospetto più vicino."
         }
