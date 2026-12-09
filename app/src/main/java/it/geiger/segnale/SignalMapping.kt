@@ -20,6 +20,35 @@ fun rssiToClicksPerSecond(rssi: Double): Double {
     return 0.5 + t * 39.5 // da 0,5 a 40 clic/s
 }
 
-/** 0..100 per la barra sullo schermo. */
-fun rssiToPercent(rssi: Double): Int =
-    (((rssi + 100.0) / 70.0) * 100).toInt().coerceIn(0, 100)
+/**
+ * Allarme "molto vicino" con isteresi: si accende sotto 0,8 m e si spegne solo sopra 1,3 m.
+ * Con una soglia sola, l'RSSI che balla di ±5 dB farebbe suonare e tacere l'allarme di continuo.
+ */
+fun updateVeryClose(wasClose: Boolean, meters: Double): Boolean =
+    if (wasClose) meters < 1.3 else meters < 0.8
+
+/**
+ * Quanto è "sospetta" una fonte durante una verifica: 0 = ignorala, 100 = vai a vedere subito.
+ * Decide il colore sul radar (verde < 30 ≤ ambra < 60 ≤ rosso), l'ordine della lista,
+ * il filtro "Solo sospetti" e quali fonti segue il Geiger in AUTO (≥ 40).
+ *
+ * TODO (tocca a te!): questa è una versione base. Sei tu che conosci l'aula: decidi i pesi.
+ * Domande da farti:
+ *  - Un paio di AirPods con la custodia aperta è sospetto quanto un telefono?
+ *  - Uno smartwatch al polso (Activity.ON_WRIST) va trattato come un telefono?
+ *  - La distanza deve contare? (es. +10 se è a meno di 1 m da un banco)
+ *  - "SCHERMO ACCESO" e "IN CHIAMATA" valgono uguale?
+ */
+fun suspicionScore(kind: Kind, activity: Activity, meters: Double, inBaseline: Boolean): Int {
+    if (inBaseline) return 0
+    var s = when (kind) {
+        Kind.PHONE -> 50
+        Kind.WATCH -> 45
+        Kind.EARBUDS -> 40
+        Kind.COMPUTER -> 20
+        Kind.TRACKER, Kind.OTHER -> 10
+        Kind.BEACON, Kind.WIFI -> 0
+    }
+    if (activity.inUse) s += 45
+    return s.coerceIn(0, 100)
+}

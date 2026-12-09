@@ -1,0 +1,253 @@
+package it.geiger.segnale
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
+import android.graphics.Shader
+import android.graphics.SweepGradient
+import android.graphics.Typeface
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.hypot
+import kotlin.math.ln
+import kotlin.math.min
+import kotlin.math.sin
+
+/**
+ * Schermo radar a fosfori verdi.
+ * - In alto c'è sempre la direzione verso cui stai guardando (la corona della bussola ruota).
+ * - Il raggio è la distanza stimata, in scala logaritmica (i primi metri sono i più importanti).
+ * - Le fonti con direzione nota sono puntini pieni; quelle senza direzione sono anelli vuoti
+ *   messi a un angolo fisso ma fittizio (finché non fai un giro su te stesso).
+ */
+class RadarView(context: Context) : View(context) {
+
+    class Blip(
+        val id: String,
+        /** Gradi: rispetto al Nord se [directionKnown], altrimenti angolo fittizio sullo schermo. */
+        val angleDeg: Float,
+        val directionKnown: Boolean,
+        val meters: Double,
+        val score: Int,
+        val label: String,
+        val followed: Boolean,
+        val selected: Boolean,
+        val inBaseline: Boolean,
+        val stale: Boolean,
+    )
+
+    var blips: List<Blip> = emptyList()
+    var heading = 0f
+    var veryClose = false
+    var maxMeters = 12.0
+    var onBlipTap: ((String) -> Unit)? = null
+
+    private val d = resources.displayMetrics.density
+    private val sweepSpeed = 120f // gradi al secondo: un giro ogni 3 s
+    private var sweep = 0f
+    private var lastFrame = 0L
+    private val hitIds = ArrayList<String>()
+    private val hitX = ArrayList<Float>()
+    private val hitY = ArrayList<Float>()
+
+    private var cx = 0f
+    private var cy = 0f
+    private var radius = 0f
+    private val rot = Matrix()
+    private var trail: SweepGradient? = null
+
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = 1.2f * d; color = Color.argb(150, 40, 200, 90)
+    }
+    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = 1f * d; color = Color.argb(70, 40, 200, 90)
+    }
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = 3f * d; color = Color.rgb(24, 70, 40)
+    }
+    private val ringText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(190, 90, 255, 140); textSize = 9.5f * d; typeface = Typeface.MONOSPACE
+    }
+    private val compassText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 12f * d; typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+    }
+    private val sweepLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(150, 255, 180); strokeWidth = 2f * d
+    }
+    private val blipPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 11f * d; typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+    }
+    private val bearingLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = 1.5f * d
+        pathEffect = DashPathEffect(floatArrayOf(6f * d, 5f * d), 0f)
+    }
+    private val alarmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; color = Color.rgb(255, 50, 40)
+    }
+    private val alarmText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(255, 70, 60); textSize = 20f * d; textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+    }
+    private val youPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(150, 255, 180) }
+    private val youPath = Path()
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        cx = w / 2f
+        cy = h / 2f
+        radius = min(w, h) / 2f - 8f * d
+        bgPaint.shader = RadialGradient(
+            cx, cy, radius,
+            intArrayOf(Color.rgb(12, 50, 26), Color.rgb(5, 24, 12), Color.rgb(1, 9, 4)),
+            floatArrayOf(0f, 0.7f, 1f), Shader.TileMode.CLAMP,
+        )
+        // La scia del fascio: trasparente dietro, verde brillante sulla linea.
+        trail = SweepGradient(
+            cx, cy,
+            intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, Color.argb(45, 60, 255, 120), Color.argb(160, 100, 255, 150)),
+            floatArrayOf(0f, 0.6f, 0.88f, 1f),
+        )
+        trailPaint.shader = trail
+    }
+
+    private fun radiusFor(m: Double): Float =
+        (radius * (ln(1 + m.coerceIn(0.0, maxMeters)) / ln(1 + maxMeters))).toFloat()
+
+    override fun onDraw(c: Canvas) {
+        val now = SystemClock.uptimeMillis()
+        val dt = if (lastFrame == 0L) 0f else ((now - lastFrame) / 1000f).coerceAtMost(0.1f)
+        lastFrame = now
+        sweep = (sweep + sweepSpeed * dt) % 360f
+
+        c.drawCircle(cx, cy, radius, bgPaint)
+        drawGrid(c)
+
+        // Fascio rotante con scia (lo SweepGradient parte "a ore 3", quindi -90°)
+        rot.setRotate(sweep - 90f, cx, cy)
+        trail?.setLocalMatrix(rot)
+        c.drawCircle(cx, cy, radius, trailPaint)
+        val sa = Math.toRadians(sweep.toDouble())
+        c.drawLine(cx, cy, cx + radius * sin(sa).toFloat(), cy - radius * cos(sa).toFloat(), sweepLine)
+
+        hitIds.clear(); hitX.clear(); hitY.clear()
+        // prima i normali, per ultimi quelli seguiti/selezionati (così restano sopra)
+        for (b in blips.sortedBy { (if (it.followed) 1 else 0) + (if (it.selected) 2 else 0) }) drawBlip(c, b, now)
+
+        // "tu" al centro: triangolino che punta dove guardi
+        youPath.reset()
+        youPath.moveTo(cx, cy - 9f * d)
+        youPath.lineTo(cx - 6f * d, cy + 6f * d)
+        youPath.lineTo(cx + 6f * d, cy + 6f * d)
+        youPath.close()
+        c.drawPath(youPath, youPaint)
+
+        c.drawCircle(cx, cy, radius, rimPaint)
+        if (veryClose) {
+            val pulse = (sin(now / 80.0) * 0.5 + 0.5).toFloat()
+            alarmPaint.strokeWidth = (3f + 7f * pulse) * d
+            alarmPaint.alpha = (110 + 145 * pulse).toInt()
+            c.drawCircle(cx, cy, radius - 2f * d, alarmPaint)
+            alarmText.alpha = (150 + 105 * pulse).toInt()
+            c.drawText("MOLTO VICINO", cx, cy + radius * 0.62f, alarmText)
+        }
+        postInvalidateOnAnimation()
+    }
+
+    private fun drawGrid(c: Canvas) {
+        for (m in doubleArrayOf(0.5, 1.0, 2.0, 4.0, 8.0)) {
+            val r = radiusFor(m)
+            c.drawCircle(cx, cy, r, ringPaint)
+            c.drawText(if (m < 1) "50cm" else "${m.toInt()}m", cx + 3f * d, cy - r - 2f * d, ringText)
+        }
+        c.drawLine(cx - radius, cy, cx + radius, cy, gridPaint)
+        c.drawLine(cx, cy - radius, cx, cy + radius, gridPaint)
+        // corona della bussola: ruota al contrario del telefono, così il Nord resta al suo posto
+        for (deg in 0 until 360 step 10) {
+            val a = Math.toRadians((deg - heading).toDouble())
+            val len = when { deg % 90 == 0 -> 11f * d; deg % 30 == 0 -> 7f * d; else -> 3.5f * d }
+            val s = sin(a).toFloat()
+            val co = cos(a).toFloat()
+            c.drawLine(cx + radius * s, cy - radius * co, cx + (radius - len) * s, cy - (radius - len) * co, ringPaint)
+        }
+        for ((deg, lbl) in listOf(0 to "N", 90 to "E", 180 to "S", 270 to "O")) {
+            val a = Math.toRadians((deg - heading).toDouble())
+            val r = radius - 21f * d
+            compassText.color = if (deg == 0) Color.rgb(255, 90, 70) else Color.argb(210, 90, 255, 140)
+            c.drawText(lbl, cx + r * sin(a).toFloat(), cy - r * cos(a).toFloat() + 4f * d, compassText)
+        }
+    }
+
+    private fun drawBlip(c: Canvas, b: Blip, now: Long) {
+        val screenDeg = if (b.directionKnown) b.angleDeg - heading else b.angleDeg
+        val a = Math.toRadians(screenDeg.toDouble())
+        val r = radiusFor(b.meters)
+        val x = cx + r * sin(a).toFloat()
+        val y = cy - r * cos(a).toFloat()
+        hitIds += b.id; hitX += x; hitY += y
+
+        // Bagliore residuo: massimo quando il fascio è appena passato, poi sfuma (come i fosfori veri)
+        val delta = ((sweep - screenDeg) % 360f + 360f) % 360f
+        val glow = (0.25 + 0.75 * exp(-(delta / sweepSpeed) / 1.1)).toFloat()
+        val base = when {
+            b.inBaseline -> Color.rgb(110, 135, 118)
+            b.score >= 60 -> Color.rgb(255, 70, 60)
+            b.score >= 30 -> Color.rgb(255, 190, 60)
+            else -> Color.rgb(90, 255, 140)
+        }
+        val fade = if (b.stale) 0.35f else 1f
+        val core = (3.5f + b.score / 100f * 3.5f + if (b.followed) 2f else 0f) * d
+
+        if (b.followed && b.directionKnown) {
+            bearingLine.color = base; bearingLine.alpha = (160 * fade).toInt()
+            c.drawLine(cx, cy, x, y, bearingLine)
+        }
+        blipPaint.style = Paint.Style.FILL
+        blipPaint.color = base
+        blipPaint.alpha = (40 * glow * fade).toInt(); c.drawCircle(x, y, core * 3f, blipPaint)
+        blipPaint.alpha = (90 * glow * fade).toInt(); c.drawCircle(x, y, core * 1.8f, blipPaint)
+        blipPaint.alpha = (255 * glow * fade).toInt()
+        if (!b.directionKnown) { blipPaint.style = Paint.Style.STROKE; blipPaint.strokeWidth = 2f * d }
+        c.drawCircle(x, y, core, blipPaint)
+
+        if (b.selected || b.followed) {
+            val pulse = (sin(now / 160.0) * 0.5 + 0.5).toFloat()
+            blipPaint.style = Paint.Style.STROKE
+            blipPaint.strokeWidth = 1.6f * d
+            blipPaint.alpha = (120 + 120 * pulse).toInt()
+            c.drawCircle(x, y, core + (8f + 6f * pulse) * d, blipPaint)
+        }
+        if (b.selected || b.followed || b.score >= 60) {
+            labelPaint.color = base
+            labelPaint.alpha = (230 * fade).toInt()
+            val left = x > cx
+            labelPaint.textAlign = if (left) Paint.Align.RIGHT else Paint.Align.LEFT
+            c.drawText(b.label, if (left) x - core - 6f * d else x + core + 6f * d, y - core - 4f * d, labelPaint)
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (e.action == MotionEvent.ACTION_UP) {
+            var best = -1
+            var bestDist = 32f * d
+            for (i in hitIds.indices) {
+                val dist = hypot(hitX[i] - e.x, hitY[i] - e.y)
+                if (dist < bestDist) { bestDist = dist; best = i }
+            }
+            if (best >= 0) onBlipTap?.invoke(hitIds[best])
+        }
+        return true
+    }
+}
