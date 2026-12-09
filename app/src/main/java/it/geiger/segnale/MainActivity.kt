@@ -201,6 +201,7 @@ class MainActivity : Activity(), SensorEventListener {
             sensors?.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
         }
         handler.post(ticker)
+        openDiag()
     }
 
     override fun onPause() {
@@ -209,6 +210,8 @@ class MainActivity : Activity(), SensorEventListener {
         geiger.stop()
         sensors?.unregisterListener(this)
         handler.removeCallbacks(ticker)
+        try { diagOut?.close() } catch (_: Exception) {}
+        diagOut = null
     }
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
@@ -281,6 +284,23 @@ class MainActivity : Activity(), SensorEventListener {
         bearings.getOrPut(keyOf(s)) { BearingEstimator() }.add(heading, rssi.toDouble(), now)
         s.readings++
         if (id == followedId) updateGeiger(s)
+        if (keyOf(s) == followedKey) diag("S key=${keyOf(s)} id=${id.takeLast(5)} head=%.1f rssi=$rssi pitch=%.0f".format(heading, pitchDeg))
+    }
+
+    // DIAGNOSI: il registro di Android tiene solo 256 KB, quindi scriviamo anche su un file dell'app
+    // (si legge con: adb shell run-as it.geiger.segnale cat files/diag.log)
+    private var diagOut: java.io.BufferedWriter? = null
+
+    private fun openDiag() {
+        val f = java.io.File(filesDir, "diag.log")
+        if (f.length() > 3_000_000) f.delete()
+        diagOut = java.io.BufferedWriter(java.io.FileWriter(f, true)) // in coda: tiene anche le sessioni precedenti
+        diag("=== avvio ${android.os.Build.MODEL} versione ${packageManager.getPackageInfo(packageName, 0).versionName}")
+    }
+
+    private fun diag(line: String) {
+        Log.d(DIAG, line)
+        try { diagOut?.write("${System.currentTimeMillis()} $line\n") } catch (_: Exception) {}
     }
 
     private fun keyOf(s: Source) = if (s.name.isNotBlank()) "n:${s.name}" else "i:${s.id}"
@@ -290,10 +310,11 @@ class MainActivity : Activity(), SensorEventListener {
     /** DIAGNOSI: una riga al secondo sulla fonte seguita. */
     private fun logDiag(now: Long) {
         val f = followedId?.let { sources[it] }
-        if (f == null) { Log.d(DIAG, "T nessuna fonte seguita, fonti=${sources.size}"); return }
+        try { diagOut?.flush() } catch (_: Exception) {}
+        if (f == null) { diag("T nessuna fonte seguita, fonti=${sources.size}"); return }
         val rate = f.readings - f.readingsAtLastLog
         f.readingsAtLastLog = f.readings
-        Log.d(DIAG, "T id=${f.id.takeLast(5)} kind=${f.cls.kind} letture/s=$rate filt=%.1f head=%.0f pitch=%.0f roll=%.0f %s auto=%s fonti=%d"
+        diag("T id=${f.id.takeLast(5)} kind=${f.cls.kind} letture/s=$rate filt=%.1f head=%.0f pitch=%.0f roll=%.0f %s auto=%s fonti=%d"
             .format(f.filtered, heading, pitchDeg, rollDeg, bearings[keyOf(f)]?.debug(now) ?: "-",
                 targetId == null, sources.size))
     }
@@ -548,9 +569,14 @@ class MainActivity : Activity(), SensorEventListener {
             hintOverride != null && now < hintUntil -> hintOverride
             veryClose -> "MOLTO VICINO: controlla banchi, astucci, tasche e zaini qui intorno."
             f != null && estimateOf(f, now) == null -> {
-                val done = bearings[keyOf(f)]?.coveredSectors(now)?.count { it } ?: 0
-                if (done < 12) "Per la direzione: telefono davanti al petto, gira piano su te stesso. Giro: $done/12"
-                else "Giro completo ma nessuna direzione netta: riprova più lentamente o spostati di qualche passo."
+                val be = bearings[keyOf(f)]
+                val done = be?.coveredSectors(now)?.count { it } ?: 0
+                val fit = be?.fit(now)
+                // DIAGNOSI a schermo: quanto è netta la differenza davanti/dietro rispetto a quella che serve
+                val nums = if (fit == null) "" else "  [letture %d · buco %.0f° · diff %.1f/%.1f dB]"
+                    .format(fit.n, fit.gapDeg, 2 * fit.ampDb, 2 * fit.neededAmpDb)
+                if (done < 12) "Per la direzione: telefono davanti al petto, gira piano su te stesso. Giro: $done/12$nums"
+                else "Giro completo ma nessuna direzione netta$nums"
             }
             f != null -> "Il puntino è la fonte: vai nella direzione della linea tratteggiata. Più clic = più vicino."
             mode == Mode.WIFI -> "Le reti WiFi si aggiornano lentamente (limite Android). Cerca gli hotspot dei telefoni."

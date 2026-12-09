@@ -52,6 +52,12 @@ class BearingEstimator(private val windowMs: Long = 25_000, private val maxSampl
 
     class Estimate(val bearingDeg: Float, val contrastDb: Double)
 
+    /** Risultato grezzo dell'adattamento, anche quando non basta per una direzione (diagnosi). */
+    class Fit(val n: Int, val gapDeg: Float, val ampDb: Double, val sigmaDb: Double, val bearingDeg: Float) {
+        /** Ampiezza minima perché la differenza davanti/dietro sia netta rispetto al "ballo" dell'RSSI. */
+        val neededAmpDb get() = max(1.5, 1.5 * sigmaDb * sqrt(2.0 / n))
+    }
+
     private val head = ArrayDeque<Float>()
     private val level = ArrayDeque<Double>()
     private val time = ArrayDeque<Long>()
@@ -65,10 +71,18 @@ class BearingEstimator(private val windowMs: Long = 25_000, private val maxSampl
 
     /** Direzione rispetto al Nord, oppure null se il giro non basta o il segnale è piatto. */
     fun estimate(now: Long): Estimate? {
+        val f = fit(now) ?: return null
+        if (f.n < 6) return null
+        if (f.gapDeg > 160f) return null // serve aver guardato in almeno ~200° di giro
+        if (f.ampDb < f.neededAmpDb) return null
+        return Estimate(f.bearingDeg, 2 * f.ampDb)
+    }
+
+    /** Adatta RSSI(θ) ≈ a + c·cos θ + s·sin θ alle letture recenti; null se sono troppo poche. */
+    fun fit(now: Long): Fit? {
         prune(now)
         val n = time.size
-        if (n < 6) return null
-        if (largestGapDeg() > 160f) return null // serve aver guardato in almeno ~200° di giro
+        if (n < 3) return null
 
         // Equazioni normali dei minimi quadrati per (a, c, s)
         val m = Array(3) { DoubleArray(3) }
@@ -90,10 +104,8 @@ class BearingEstimator(private val windowMs: Long = 25_000, private val maxSampl
             rss += r * r
         }
         val sigma = sqrt(rss / max(1, n - 3))
-        // La differenza davanti/dietro deve essere netta rispetto al "ballo" dell'RSSI
-        if (amp < 1.5 || amp < 1.5 * sigma * sqrt(2.0 / n)) return null
         val deg = ((Math.toDegrees(atan2(s, c)) + 360.0) % 360.0).toFloat()
-        return Estimate(deg, 2 * amp)
+        return Fit(n, largestGapDeg(), amp, sigma, deg)
     }
 
     /** Quali dei [sectors] settori di bussola hai già "guardato" (per disegnare il giro sul radar). */
@@ -106,10 +118,10 @@ class BearingEstimator(private val windowMs: Long = 25_000, private val maxSampl
 
     /** DIAGNOSI */
     fun debug(now: Long): String {
-        val e = estimate(now)
-        return "n=${time.size} gap=%.0f cov=%d/12 %s".format(
-            if (time.isEmpty()) 360f else largestGapDeg(), coveredSectors(now).count { it },
-            e?.let { "dir=%.0f contrasto=%.1f".format(it.bearingDeg, it.contrastDb) } ?: "dir=null",
+        val f = fit(now) ?: return "n=${time.size} (poche letture)"
+        return "n=%d gap=%.0f cov=%d/12 amp=%.2f serve=%.2f sigma=%.2f fitDir=%.0f ok=%s".format(
+            f.n, f.gapDeg, coveredSectors(now).count { it }, f.ampDb, f.neededAmpDb, f.sigmaDb,
+            f.bearingDeg, estimate(now) != null,
         )
     }
 
