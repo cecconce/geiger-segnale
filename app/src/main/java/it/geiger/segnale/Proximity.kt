@@ -48,14 +48,26 @@ fun rssiToMeters(rssi: Double, rssiAt1m: Double, n: Double = 2.2): Double =
  * Si usano gli RSSI grezzi: quelli filtrati arrivano in ritardo e sposterebbero la direzione
  * nel verso in cui stai girando.
  */
-class BearingEstimator(private val windowMs: Long = 25_000, private val maxSamples: Int = 300) {
+class BearingEstimator(
+    private val windowMs: Long = 25_000,
+    private val maxSamples: Int = 300,
+    /** Per quanto tenere l'ultima direzione dopo il giro (mentre cammini verso la fonte). */
+    private val holdMs: Long = 60_000,
+) {
 
     /**
-     * @param confident true = differenza davanti/dietro netta (puntino pieno);
-     *                  false = solo "direzione probabile" (spicchio di incertezza).
+     * @param confident true = differenza davanti/dietro netta (freccia piena);
+     *                  false = solo "direzione probabile" (freccia vuota + spicchio di incertezza).
      * @param uncertaintyDeg mezza larghezza dello spicchio, in gradi.
+     * @param held true = non è di adesso, è quella dell'ultimo giro (le sue letture sono scadute).
      */
-    class Estimate(val bearingDeg: Float, val contrastDb: Double, val confident: Boolean, val uncertaintyDeg: Float)
+    data class Estimate(
+        val bearingDeg: Float, val contrastDb: Double, val confident: Boolean, val uncertaintyDeg: Float,
+        val held: Boolean = false,
+    )
+
+    private var last: Estimate? = null
+    private var lastAt = 0L
 
     /** Risultato grezzo dell'adattamento, anche quando non basta per una direzione (diagnosi). */
     class Fit(val n: Int, val gapDeg: Float, val ampDb: Double, val sigmaDb: Double, val bearingDeg: Float) {
@@ -76,6 +88,13 @@ class BearingEstimator(private val windowMs: Long = 25_000, private val maxSampl
 
     /** Direzione rispetto al Nord, oppure null se il giro non basta o il segnale è piatto. */
     fun estimate(now: Long): Estimate? {
+        val fresh = freshEstimate(now)
+        if (fresh != null) { last = fresh; lastAt = now; return fresh }
+        val l = last ?: return null
+        return if (now - lastAt <= holdMs) l.copy(held = true) else null
+    }
+
+    private fun freshEstimate(now: Long): Estimate? {
         val f = fit(now) ?: return null
         if (f.n < 6) return null
         if (f.gapDeg > 160f) return null // serve aver guardato in almeno ~200° di giro

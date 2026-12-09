@@ -9,8 +9,8 @@ auricolari usati durante una verifica**.
 - **Quadrante Geiger**: ago con inerzia, scala in CPM (clic al minuto), LED dei clic, spia "VICINO".
 - **Radar**: in alto c'è la direzione verso cui guardi; il raggio è la distanza stimata (scala logaritmica).
   Colori: verde = poco sospetto, ambra = da controllare, rosso = telefono/smartwatch o schermo acceso.
-  Un puntino compare solo quando la direzione è stata stimata davvero; prima, la fonte seguita è un
-  anello tratteggiato alla sua distanza. Gli archi sul bordo mostrano quanta parte del giro hai fatto.
+  Una freccia dal centro indica la fonte, ma solo quando la direzione è stata stimata davvero (piena =
+  sicura, vuota con spicchio = probabile); prima, la fonte seguita è un anello tratteggiato alla sua distanza. Gli archi sul bordo mostrano quanta parte del giro hai fatto.
 - **Allarme "molto vicino"** (sotto ~0,8 m): bip acuto + vibrazione + bordo rosso. Col suono spento
   ("Solo vibra") resta solo la vibrazione, adatta all'aula.
 
@@ -21,10 +21,13 @@ auricolari usati durante una verifica**.
 2. **Calibra 1 m** (una volta): tocca una fonte, mettila a 1 m dal telefono e premi il pulsante.
    Un beacon iBeacon/Eddystone non ne ha bisogno: dichiara da solo la sua potenza a 1 m.
 3. Cammina tra i banchi: in **AUTO** il Geiger segue da solo il dispositivo sospetto più vicino.
-   Tocca un puntino o una riga della lista per seguirne uno preciso (ritocca per tornare ad AUTO).
+   Tocca un puntino, la freccia o una riga della lista per seguirne uno preciso (ritocca per tornare ad AUTO).
 4. **Direzione**: tieni il telefono davanti al petto (piatto o in piedi, va bene uguale) e gira piano
    su te stesso finché gli archi sul bordo non sono tutti verdi (~15 s). Il corpo scherma il segnale che
-   arriva da dietro: l'app adatta una curva a tutte le letture e mette il puntino dove il segnale è massimo.
+   arriva da dietro: l'app adatta una curva a tutte le letture e punta la freccia dove il segnale è massimo.
+   La freccia resta ferma rispetto all'aula: girati finché punta in alto e cammina dritto.
+   **Se tieni fermo il telefono e sposti la fonte, la direzione non si può ricavare**: con una sola
+   antenna il telefono misura solo l'intensità del segnale (cioè la distanza), non da dove arriva.
 
 ## Cosa riesce a capire (e cosa no)
 

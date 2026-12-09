@@ -16,6 +16,7 @@ import android.graphics.Typeface
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.hypot
@@ -27,9 +28,10 @@ import kotlin.math.sin
  * Schermo radar a fosfori verdi.
  * - In alto c'è sempre la direzione verso cui stai guardando (la corona della bussola ruota).
  * - Il raggio è la distanza stimata, in scala logaritmica (i primi metri sono i più importanti).
- * - Un puntino compare SOLO quando la direzione è stata davvero stimata (giro su te stesso).
- *   Prima, la fonte seguita è un anello tratteggiato alla sua distanza: "è a ~2 m, ma non so dove".
- *   (Mettere un puntino a un angolo inventato sembrerebbe una posizione, e ingannerebbe.)
+ * - La fonte seguita, quando la direzione è stata davvero stimata (giro su te stesso), è una
+ *   FRECCIA dal centro: fissa rispetto alla stanza come l'ago di una bussola, quindi quando ti
+ *   volti verso la fonte punta in alto. Prima del giro è un anello tratteggiato alla sua distanza:
+ *   "è a ~2 m, ma non so dove" (una freccia o un puntino a un angolo inventato ingannerebbero).
  * - Sul bordo, gli archi accesi mostrano in quali direzioni hai già guardato durante il giro.
  */
 class RadarView(context: Context) : View(context) {
@@ -39,7 +41,7 @@ class RadarView(context: Context) : View(context) {
         /** Gradi rispetto al Nord; ha senso solo se [directionKnown]. */
         val angleDeg: Float,
         val directionKnown: Boolean,
-        /** Direzione sicura (puntino pieno) o solo probabile (spicchio + anello vuoto). */
+        /** Direzione sicura (freccia piena) o solo probabile (spicchio + freccia vuota). */
         val confident: Boolean,
         val uncertaintyDeg: Float,
         val meters: Double,
@@ -98,10 +100,6 @@ class RadarView(context: Context) : View(context) {
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = 11f * d; typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
     }
-    private val bearingLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeWidth = 1.5f * d
-        pathEffect = DashPathEffect(floatArrayOf(6f * d, 5f * d), 0f)
-    }
     private val alarmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; color = Color.rgb(255, 50, 40)
     }
@@ -120,6 +118,12 @@ class RadarView(context: Context) : View(context) {
     }
     private val arcRect = RectF()
     private val wedgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+    private val arrowPath = Path()
+    private val aheadText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(150, 255, 180); textSize = 15f * d; textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+    }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         cx = w / 2f
@@ -256,6 +260,7 @@ class RadarView(context: Context) : View(context) {
             arcRect.set(cx - rr, cy - rr, cx + rr, cy + rr)
             c.drawArc(arcRect, screenDeg - 90f - b.uncertaintyDeg, 2 * b.uncertaintyDeg, true, wedgePaint)
         }
+        if (b.followed) { drawArrow(c, b, screenDeg, now); return }
         val x = cx + r * sin(a).toFloat()
         val y = cy - r * cos(a).toFloat()
         hitIds += b.id; hitX += x; hitY += y
@@ -267,10 +272,6 @@ class RadarView(context: Context) : View(context) {
         val fade = if (b.stale) 0.35f else 1f
         val core = (3.5f + b.score / 100f * 3.5f + if (b.followed) 2f else 0f) * d
 
-        if (b.followed) {
-            bearingLine.color = base; bearingLine.alpha = (160 * fade).toInt()
-            c.drawLine(cx, cy, x, y, bearingLine)
-        }
         blipPaint.style = Paint.Style.FILL
         blipPaint.color = base
         blipPaint.alpha = (40 * glow * fade).toInt(); c.drawCircle(x, y, core * 3f, blipPaint)
@@ -293,6 +294,58 @@ class RadarView(context: Context) : View(context) {
             labelPaint.textAlign = if (left) Paint.Align.RIGHT else Paint.Align.LEFT
             val text = if (b.confident) b.label else "${b.label} · probabile"
             c.drawText(text, if (left) x - core - 6f * d else x + core + 6f * d, y - core - 4f * d, labelPaint)
+        }
+    }
+
+    /**
+     * Freccia dal centro verso la fonte seguita. Il Canvas ruota in senso orario come i nostri
+     * angoli sullo schermo (0° = in alto), quindi basta disegnarla "verso l'alto" e ruotare.
+     */
+    private fun drawArrow(c: Canvas, b: Blip, screenDeg: Float, now: Long) {
+        val base = colorFor(b)
+        val fade = if (b.stale) 0.4f else 1f
+        val off = ((screenDeg % 360f) + 540f) % 360f - 180f // -180..180, 0 = davanti a te
+        val ahead = abs(off) < 15f
+        val pulse = (sin(now / 140.0) * 0.5 + 0.5).toFloat()
+        val len = radius * 0.74f
+        val head = 30f * d
+
+        c.save()
+        c.rotate(screenDeg, cx, cy)
+        arrowPaint.color = base
+        arrowPaint.alpha = ((if (b.confident) 255 else 170) * fade).toInt()
+        arrowPaint.style = Paint.Style.STROKE
+        arrowPaint.strokeWidth = (if (ahead) 9f + 3f * pulse else 8f) * d
+        c.drawLine(cx, cy - 16f * d, cx, cy - len + head * 0.7f, arrowPaint)
+        arrowPath.reset()
+        arrowPath.moveTo(cx, cy - len)
+        arrowPath.lineTo(cx - head * 0.65f, cy - len + head)
+        arrowPath.lineTo(cx + head * 0.65f, cy - len + head)
+        arrowPath.close()
+        // freccia piena = direzione sicura; solo contorno = probabile
+        arrowPaint.style = if (b.confident) Paint.Style.FILL_AND_STROKE else Paint.Style.STROKE
+        arrowPaint.strokeWidth = 3f * d
+        c.drawPath(arrowPath, arrowPaint)
+        c.restore()
+
+        val a = Math.toRadians(screenDeg.toDouble())
+        val tipX = cx + len * sin(a).toFloat()
+        val tipY = cy - len * cos(a).toFloat()
+        hitIds += b.id; hitX += tipX; hitY += tipY
+
+        labelPaint.color = base
+        labelPaint.alpha = (230 * fade).toInt()
+        labelPaint.textAlign = Paint.Align.CENTER
+        val text = "${b.label} ≈${"%.1f".format(b.meters)} m" + when {
+            b.stale -> " · ultimo giro"
+            b.confident -> ""
+            else -> " · probabile"
+        }
+        val ty = if (tipY < cy) tipY - 10f * d else tipY + 22f * d
+        c.drawText(text, tipX.coerceIn(cx - radius * 0.6f, cx + radius * 0.6f), ty, labelPaint)
+        if (ahead) {
+            aheadText.alpha = (150 + 105 * pulse).toInt()
+            c.drawText("▲ DAVANTI A TE: CAMMINA DRITTO", cx, cy + radius * 0.4f, aheadText)
         }
     }
 

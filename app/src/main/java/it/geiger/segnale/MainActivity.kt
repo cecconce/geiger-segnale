@@ -542,7 +542,7 @@ class MainActivity : Activity(), SensorEventListener {
                 followed = s.id == followedId,
                 selected = s.id == targetId,
                 inBaseline = s.id in baseline,
-                stale = now - s.lastSeen > 5_000,
+                stale = now - s.lastSeen > 5_000 || est?.held == true,
             )
         }
     }
@@ -580,9 +580,11 @@ class MainActivity : Activity(), SensorEventListener {
                 if (done < 12) "Per la direzione: telefono davanti al petto, gira piano su te stesso. Giro: $done/12$nums"
                 else "Giro completo ma segnale uguale in tutte le direzioni: spostati di qualche passo e rigira.$nums"
             }
+            f != null && estimateOf(f, now)?.held == true ->
+                "Freccia dell'ultimo giro (sbiadita): seguila, e rifai un giro per aggiornarla."
             f != null && estimateOf(f, now)?.confident == false ->
-                "Direzione PROBABILE (spicchio): vai da quella parte e rifai un giro per confermarla."
-            f != null -> "Il puntino è la fonte: vai nella direzione della linea tratteggiata. Più clic = più vicino."
+                "Freccia PROBABILE (vuota): vai da quella parte e rifai un giro per confermarla."
+            f != null -> "La freccia indica la fonte: girati finché punta in alto, poi cammina dritto. Più clic = più vicino."
             mode == Mode.WIFI -> "Le reti WiFi si aggiornano lentamente (limite Android). Cerca gli hotspot dei telefoni."
             else -> "Cammina tra i banchi: il Geiger segue da solo il dispositivo sospetto più vicino."
         }

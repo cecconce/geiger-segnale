@@ -95,6 +95,25 @@ class BearingEstimatorTest {
     }
 
     @Test
+    fun `dopo il giro la freccia resta per un minuto, poi sparisce`() {
+        val e = BearingEstimator()
+        for (i in 0 until 12) {
+            val h = i * 30.0
+            e.add(h.toFloat(), rssi(h, 120.0, 6.0, noise[i]), 1_000L * i)
+        }
+        val fresh = e.estimate(12_000L)
+        assertNotNull(fresh)
+        assertFalse(fresh!!.held)
+        // poi cammini dritto verso la fonte: tutte le letture nella stessa direzione
+        for (i in 0 until 40) e.add(120f, -55.0 + noise[i % 12], 12_000L + 1_000L * i)
+        val held = e.estimate(50_000L)
+        assertNotNull("la direzione dell'ultimo giro deve restare", held)
+        assertTrue(held!!.held)
+        assertEquals(fresh.bearingDeg, held.bearingDeg, 0.01f)
+        assertNull("dopo un minuto senza un nuovo giro sparisce", e.estimate(80_000L))
+    }
+
+    @Test
     fun `i settori coperti seguono le letture`() {
         val e = BearingEstimator()
         e.add(10f, -60.0, 0L)
