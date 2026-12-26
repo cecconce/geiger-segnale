@@ -45,6 +45,29 @@ class ProximityTest {
     }
 
     @Test
+    fun `la vibrazione tace da lontano e si infittisce avvicinandosi`() {
+        assertEquals(null, vibrationPeriodMs(4.5, false))
+        val p = listOf(4.0, 3.0, 2.0, 1.0).map { vibrationPeriodMs(it, false)!! }
+        for (i in 1 until p.size) assertTrue("$p", p[i] < p[i - 1])
+        assertEquals(500L, vibrationPeriodMs(1.2, true))
+        assertEquals(500L, vibrationPeriodMs(0.1, false))
+    }
+
+    @Test
+    fun `i disegni per le luci Glyph sono un disco pieno e un anello`() {
+        for (n in listOf(13, 25)) {
+            val full = glyphDisc(n, 0.0)
+            val ring = glyphDisc(n, 0.6)
+            assertEquals(n * n, full.size)
+            val centre = n * n / 2
+            assertEquals(255, full[centre]); assertEquals(0, ring[centre])
+            assertEquals("angolo spento", 0, full[0])
+            assertEquals("bordo acceso", 255, ring[centre - n / 2])
+            assertTrue(ring.count { it > 0 } < full.count { it > 0 })
+        }
+    }
+
+    @Test
     fun `127 vuol dire misura non disponibile e va scartato`() {
         for (r in listOf(127, 21, -127)) assertTrue("$r", !isRealRssi(r))
         for (r in listOf(-126, -95, -40, -5)) assertTrue("$r", isRealRssi(r))

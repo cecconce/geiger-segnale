@@ -42,7 +42,7 @@ class SourceLocator(
     private val halfLifeMs: Double = 60_000.0,
     private val cellM: Double = 0.6,
 ) {
-    /** @param confidence 0..1: sopra 0,8 la direzione è giusta (entro 45°) nel 96% dei casi simulati. */
+    /** @param confidence 0..1: sopra 0,8 la direzione è giusta (entro 45°) nel 98% dei casi simulati. */
     class Estimate(val bearingRad: Double, val confidence: Double)
 
     /** Letture prese nello stesso posto (60 cm) e guardando dalla stessa parte (45°): contano come una. */
@@ -81,8 +81,11 @@ class SourceLocator(
         poses.values.removeAll { now - it.time > 3 * halfLifeMs }
         val list = poses.values.toList()
         if (list.size < 2) return null
+        var count = 0.0 // quante misure ho, contando mezza quella di un minuto fa
         val w = DoubleArray(list.size) {
-            0.5.pow((now - list[it].time) / halfLifeMs) / (fadingDb * fadingDb + noiseDb * noiseDb / list[it].n)
+            val age = 0.5.pow((now - list[it].time) / halfLifeMs)
+            count += age
+            age / (fadingDb * fadingDb + noiseDb * noiseDb / list[it].n)
         }
         val wSum = w.sum()
         val prior = 1.0 / (powerSigmaDb * powerSigmaDb)
@@ -110,11 +113,14 @@ class SourceLocator(
             cost[cell] = s2 - 2 * a * s1 + a * a * wSum + (a - rssiAt1m) * (a - rssiAt1m) * prior
             if (cost[cell] < best) best = cost[cell]
         }
+        // Il punto migliore non è per forza buono: se nemmeno lui spiega le letture (riflessi, passi
+        // contati male), allargo l'incertezza in proporzione, invece di dirmi sicuro di una direzione.
+        val doubt = max(1.0, best / max(1.0, count - 2))
         var total = 0.0
         var vx = 0.0
         var vy = 0.0
         for (cell in 0 until CELLS) {
-            val p = exp(-0.5 * (cost[cell] - best))
+            val p = exp(-0.5 * (cost[cell] - best) / doubt)
             total += p
             vx += p * SIN[cell % DIRS]
             vy += p * COS[cell % DIRS]

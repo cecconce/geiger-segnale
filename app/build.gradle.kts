@@ -1,3 +1,6 @@
+import java.net.URI
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -7,6 +10,20 @@ plugins {
 // ottiene comunque l'APK di debug, firmato con una chiave provvisoria.
 val keystorePath: String? = System.getenv("GEIGER_KEYSTORE")
 
+// Kit delle luci Glyph di Nothing. La licenza non permette di ridistribuirlo, quindi non sta nel
+// repository: si scarica dalla fonte ufficiale (versione fissa) e se ne controlla l'impronta.
+val glyphKit = file("libs/glyph-matrix-sdk-2.0.aar")
+if (!glyphKit.exists()) {
+    val bytes = URI(
+        "https://raw.githubusercontent.com/Nothing-Developer-Programme/GlyphMatrix-Developer-Kit/" +
+            "999b1143a6bff0dd79db11d21b92c15c56a346b1/glyph-matrix-sdk-2.0.aar"
+    ).toURL().readBytes()
+    val sha = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    check(sha == "be00ee9cd7115f6b11984c6e31fe98e298fb726940d1555063610685ef3bbf29") { "Kit Glyph inatteso: $sha" }
+    glyphKit.parentFile.mkdirs()
+    glyphKit.writeBytes(bytes)
+}
+
 android {
     namespace = "it.geiger.segnale"
     compileSdk = 35
@@ -15,8 +32,8 @@ android {
         applicationId = "it.geiger.segnale"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "3.3"
+        versionCode = 9
+        versionName = "3.4"
     }
     if (keystorePath != null) {
         signingConfigs.create("fissa") {
@@ -42,5 +59,6 @@ android {
 }
 
 dependencies {
+    implementation(files(glyphKit))
     testImplementation("junit:junit:4.13.2")
 }

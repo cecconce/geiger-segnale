@@ -24,6 +24,16 @@ fun updateVeryClose(wasClose: Boolean, meters: Double): Boolean =
     if (wasClose) meters < 1.3 else meters < 0.8
 
 /**
+ * Ogni quanti millisecondi vibrare, null = lontano, non vibrare.
+ * Oltre 4 m niente; da lì in poi i colpetti si infittiscono, da uno ogni 1,5 s a uno ogni 0,5 s.
+ */
+fun vibrationPeriodMs(meters: Double, veryClose: Boolean): Long? = when {
+    veryClose -> 500L
+    meters > 4.0 -> null
+    else -> (500 + 1000 * (meters - 0.8).coerceAtLeast(0.0) / 3.2).toLong()
+}
+
+/**
  * Quanto è "sospetta" una fonte durante una verifica: 0 = ignorala, 100 = vai a vedere subito.
  * Decide il colore della striscia nell'elenco (verde < 30 ≤ ambra < 60 ≤ rosso).
  *

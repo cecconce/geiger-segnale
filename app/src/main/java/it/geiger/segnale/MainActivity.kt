@@ -23,6 +23,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.location.LocationManager
+import android.media.AudioAttributes
 import android.media.AudioManager
 import android.net.Uri
 import android.net.wifi.WifiManager
@@ -125,6 +126,7 @@ class MainActivity : Activity() {
     private var veryClose = false
     private var soundOn = true
     private var lastVibration = 0L
+    private var glyphBeat = false
     private var flashText: String? = null
     private var flashUntil = 0L
 
@@ -137,6 +139,7 @@ class MainActivity : Activity() {
     private var askedPermissions = false
 
     private val geiger = GeigerEngine()
+    private val glyph by lazy { GlyphLight(this) }
     private val handler = Handler(Looper.getMainLooper())
     private val prefs by lazy { getSharedPreferences("geiger", MODE_PRIVATE) }
     private var btAt1m = -60.0
@@ -205,6 +208,7 @@ class MainActivity : Activity() {
             askedPermissions = true
             requestPermissions(neededPermissions() + Manifest.permission.ACCESS_COARSE_LOCATION, 1)
         }
+        glyph.connect()
         if (targetId != null) startTracking() // mentre l'app era chiusa potresti esserti spostato
         handler.post(ticker)
     }
@@ -214,6 +218,7 @@ class MainActivity : Activity() {
         handler.removeCallbacks(ticker)
         stopScanning()
         stopTracking()
+        glyph.disconnect()
     }
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
@@ -458,6 +463,8 @@ class MainActivity : Activity() {
         sensors?.unregisterListener(sensorListener)
         geiger.clicksPerSecond = 0.0; geiger.alarm = false
         geiger.stop()
+        glyph.off()
+        vibrator?.cancel()
     }
 
     private fun updateSearch(now: Long, estimateNow: Boolean) {
@@ -467,10 +474,8 @@ class MainActivity : Activity() {
         veryClose = !lost && updateVeryClose(veryClose, meters)
         geiger.clicksPerSecond = if (lost) 0.0 else rssiToClicksPerSecond(s.filtered, at1m(s))
         geiger.alarm = veryClose
-        if (veryClose && now - lastVibration > 450) {
-            lastVibration = now
-            vibrator?.vibrate(VibrationEffect.createOneShot(70, VibrationEffect.DEFAULT_AMPLITUDE))
-        }
+        if (!lost) vibrate(now, meters)
+        if (veryClose) { glyphBeat = !glyphBeat; glyph.flash(glyphBeat) } else glyph.off()
 
         if (estimateNow) {
             val e = locator.estimate(tracker.x, tracker.y, at1m(s), now)
@@ -498,6 +503,20 @@ class MainActivity : Activity() {
         gauge.cps = geiger.clicksPerSecond
         gauge.caption = if (lost) "--" else "%.1f m".format(meters)
         gauge.alarm = veryClose
+    }
+
+    /**
+     * Colpetti sempre più fitti avvicinandosi, poi colpi lunghi e forti quando sei molto vicino.
+     * Vanno dichiarati "allarme": senza, Android li tratta come la vibrazione al tocco dello schermo
+     * e li scarta in silenzio sui telefoni dove quella è spenta.
+     */
+    private fun vibrate(now: Long, meters: Double) {
+        val every = vibrationPeriodMs(meters, veryClose) ?: return
+        if (now - lastVibration < every) return
+        lastVibration = now
+        val effect = if (veryClose) VibrationEffect.createOneShot(250, 255)
+        else VibrationEffect.createOneShot(70, VibrationEffect.DEFAULT_AMPLITUDE)
+        vibrator?.vibrate(effect, ALARM_USE)
     }
 
     private fun guide(now: Long, s: Source, e: SourceLocator.Estimate?, lost: Boolean): String {
@@ -772,5 +791,7 @@ class MainActivity : Activity() {
 
         /** La ricerca "classica" dura 12 s e intanto le letture BLE calano da 25 a 5 al secondo (misurato): va usata poco. */
         const val DISCOVERY_EVERY = 120_000L
+
+        val ALARM_USE: AudioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()
     }
 }

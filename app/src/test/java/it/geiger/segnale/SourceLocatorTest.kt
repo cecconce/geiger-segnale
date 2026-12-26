@@ -63,6 +63,21 @@ class SourceLocatorTest {
     }
 
     @Test
+    fun `letture che si contraddicono abbassano la sicurezza invece di alzarla`() {
+        // Dritti verso una fonte a 8 m, con le letture sbagliate di ±swing dB a posizioni alterne
+        fun confidence(swing: Double): Double {
+            val loc = SourceLocator()
+            for (i in 0 until 10) {
+                val y = 0.7 * i
+                loc.add(0.0, y, 0.0, -60 - 22 * log10(max(8 - y, 0.4)) + (if (i % 2 == 1) swing else -swing), 900L * (i + 1))
+            }
+            return loc.estimate(0.0, 6.3, -60.0, 9_000)!!.confidence
+        }
+        val (good, bad) = confidence(0.0) to confidence(12.0)
+        assertTrue("coerenti $good, contraddittorie $bad", bad < good)
+    }
+
+    @Test
     fun `a telefono fermo non inventa una direzione`() {
         for (seed in 1L..30L) {
             val rnd = Random(seed)

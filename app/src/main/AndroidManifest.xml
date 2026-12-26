@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Il kit delle luci Glyph chiede Android 13: GlyphLight lo usa solo da lì in su -->
+    <uses-sdk tools:overrideLibrary="com.nothing.thirdparty" />
 
     <!-- Bluetooth (Android 11 e precedenti) -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
@@ -14,8 +18,13 @@
     <!-- Android richiede la posizione per leggere le scansioni radio -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <!-- Vibrazione quando sei molto vicino (utile in aula, col suono spento) -->
+    <!-- Vibrazione che accompagna l'avvicinamento (utile in aula, col suono spento) -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Luci Glyph sul retro dei Nothing; sugli altri telefoni questo permesso non esiste e non fa niente -->
+    <uses-permission android:name="com.nothing.ketchum.permission.ENABLE" />
+    <queries>
+        <package android:name="com.nothing.thirdparty" />
+    </queries>
 
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <uses-feature android:name="android.hardware.wifi" android:required="false" />
@@ -24,6 +33,8 @@
         android:label="Geiger Segnale"
         android:icon="@mipmap/ic_launcher"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+        <!-- Chiave di prova: da Android 16 Nothing non ne chiede più una vera -->
+        <meta-data android:name="NothingKey" android:value="test" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
