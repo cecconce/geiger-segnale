@@ -24,6 +24,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.location.LocationManager
 import android.media.AudioManager
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
@@ -34,6 +35,7 @@ import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
@@ -132,6 +134,7 @@ class MainActivity : Activity() {
     private var lastDiscovery = 0L
     private var scanStartedAt = 0L
     private var receiverOn = false
+    private var askedPermissions = false
 
     private val geiger = GeigerEngine()
     private val handler = Handler(Looper.getMainLooper())
@@ -196,7 +199,12 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (hasPermissions()) startScanning() else requestPermissions(neededPermissions(), 1)
+        if (hasPermissions()) startScanning()
+        else if (!askedPermissions) {
+            // Una volta sola: la finestra dei permessi ci fa ripassare da qui, e chi rifiuta la rivedrebbe all'infinito.
+            askedPermissions = true
+            requestPermissions(neededPermissions() + Manifest.permission.ACCESS_COARSE_LOCATION, 1)
+        }
         if (targetId != null) startTracking() // mentre l'app era chiusa potresti esserti spostato
         handler.post(ticker)
     }
@@ -209,8 +217,7 @@ class MainActivity : Activity() {
     }
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
-        if (hasPermissions()) startScanning()
-        else flash("Servono i permessi Bluetooth, WiFi e posizione per funzionare.", 10_000)
+        if (hasPermissions() && !receiverOn) startScanning()
     }
 
     @Deprecated("Deprecated in Java")
@@ -253,7 +260,10 @@ class MainActivity : Activity() {
         }
         addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { topMargin = dp(4) })
 
-        listHint = label(12.5f, Color.LTGRAY).apply { maxLines = 2; minLines = 2 }
+        listHint = label(12.5f, Color.LTGRAY).apply {
+            maxLines = 3; minLines = 2
+            setOnClickListener { if (!hasPermissions()) openAppSettings() }
+        }
         addView(listHint)
         val base = button("Segna come aula vuota") { memorizeRoom() }
         base.setOnLongClickListener { roomIds.clear(); saveBaseline(); flash("Aula dimenticata."); true }
@@ -304,7 +314,9 @@ class MainActivity : Activity() {
         val nBt = sources.values.count { it.radio != Radio.WIFI }
         countText.text = "${sources.size} dispositivi: $nBt Bluetooth, ${sources.size - nBt} WiFi"
         val now = SystemClock.elapsedRealtime()
-        listHint.text = flashText?.takeIf { now < flashUntil }
+        listHint.text = if (!hasPermissions())
+            "⚠ Mancano i permessi. Tocca qui, apri Autorizzazioni e consenti Dispositivi vicini e Posizione (precisa)."
+        else flashText?.takeIf { now < flashUntil }
             ?: "Tocca un dispositivo e la freccia ti porta da lui. I più vicini sono in alto, chi sparisce resta in fondo."
         if (fingerDown || scrolling) return
         if (now - lastSort > 5_000 || now - scanStartedAt < 8_000) {
@@ -426,10 +438,13 @@ class MainActivity : Activity() {
         val sm = sensors
         // "Game" = giroscopio senza bussola: al chiuso il ferro di banchi e pareti la fa sbagliare,
         // e a me basta sapere di quanto giri, non dov'è il nord.
-        val rot = sm?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR) ?: sm?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+        // I telefoni più economici non hanno il giroscopio: lì ripiego sulla bussola.
+        val rot = sm?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+            ?: sm?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+            ?: sm?.getDefaultSensor(Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR)
         val acc = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         if (rot == null || acc == null) {
-            flash("Questo telefono non ha il giroscopio: niente freccia, segui i clic.", 10_000)
+            flash("Questo telefono non ha i sensori per la freccia, segui i clic.", 10_000)
         } else {
             sm?.registerListener(sensorListener, rot, SensorManager.SENSOR_DELAY_GAME)
             sm?.registerListener(sensorListener, acc, SensorManager.SENSOR_DELAY_GAME)
@@ -657,7 +672,7 @@ class MainActivity : Activity() {
 
     private fun startBle() {
         val a = btAdapter
-        if (a == null || !a.isEnabled) { flash("Bluetooth spento: vedo solo il WiFi.", 8_000); return }
+        if (a == null || !a.isEnabled) { bleStartedAt = 0L; flash("Bluetooth spento: vedo solo il WiFi.", 8_000); return }
         val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
         a.bluetoothLeScanner?.startScan(null, settings, bleCallback)
         bleStartedAt = SystemClock.elapsedRealtime()
@@ -667,7 +682,12 @@ class MainActivity : Activity() {
 
     private fun keepScanning(now: Long, tick: Int) {
         val target = targetId?.let { sources[it] }
-        if (tick % 12 == 0) pollConnectedWifi()
+        if (tick % 12 == 0) {
+            pollConnectedWifi()
+            // Bluetooth spento o acceso mentre l'app è aperta
+            val on = btAdapter?.isEnabled == true
+            if (!on) bleStartedAt = 0L else if (bleStartedAt == 0L) startBle()
+        }
         // Android accetta 4 scansioni WiFi ogni 2 minuti: le distribuisco, una ogni 31 s.
         if (now - lastWifiScan > 31_000) { lastWifiScan = now; wifi?.startScan() }
         // Dopo 30 minuti Android declassa le scansioni BLE: la riavvio prima.
@@ -704,6 +724,9 @@ class MainActivity : Activity() {
     private fun hasPermissions() = neededPermissions().all {
         checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
     }
+
+    private fun openAppSettings() =
+        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
 
     private fun locationEnabled(): Boolean =
         getSystemService(LocationManager::class.java)?.isLocationEnabled ?: true
