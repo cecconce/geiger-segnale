@@ -10,7 +10,9 @@ ti dice da che parte andare e i **clic da contatore Geiger** accelerano mentre t
    I più vicini stanno in alto; chi sparisce non viene tolto, scende in fondo in grigio.
 2. **Cammina** una decina di passi tenendo il telefono davanti a te: compare la freccia.
    Il colore dice quanto fidarsi: contorno grigio = incerta, ambra = probabile, **verde = sicura**.
-3. **Segui la freccia**: più ti avvicini, più i clic sono fitti. Sotto ~0,8 m appare **QUI**, con bip e vibrazione.
+3. **Segui la freccia**: più ti avvicini, più i clic sono fitti. Dai 4 m in giù il telefono
+   vibra, sempre più spesso. Sotto ~0,8 m appare **QUI**, con allarme e vibrazione forte; sui Nothing con la
+   Glyph Matrix (Phone (3) e Phone (4a) Pro) lampeggiano anche le luci sul retro.
 
 Se la freccia resta incerta, svolta di lato: camminando sempre dritto, destra e sinistra danno lo stesso segnale.
 *Azzera freccia* ricomincia da capo (utile se il dispositivo si è spostato). *Calibra 1 m*: mettiti a 1 m dal
@@ -24,8 +26,8 @@ Un'antenna sola misura quanto è forte il segnale, non da dove arriva. L'app per
 possibili della fonte e tiene quelle che spiegano meglio tutte le letture, compreso il segnale che cala quando
 il tuo corpo fa da schermo (`SourceLocator.kt`).
 
-In 160 aule **simulate** la freccia verde era giusta entro 45° nel 96% dei casi. L'errore tipico è circa 40°
-dopo 8-15 passi, 20° dopo 15-30, 10° oltre i 30. Dal vivo dipende da muri, persone e da come tieni il telefono.
+In 160 aule **simulate** la freccia verde era giusta entro 45° nel 98% dei casi. L'errore tipico è circa 30°
+dopo 8-15 passi, 20° dopo 15-30, 10° oltre i 30. Se le letture si contraddicono la freccia perde sicurezza. Dal vivo dipende da muri, persone e da come tieni il telefono.
 
 **Il WiFi è più lento**: Android concede 4 scansioni ogni 2 minuti, quindi una lettura ogni 30 secondi circa.
 Fa eccezione la rete a cui sei connesso, letta ogni 3 secondi. Per il resto conviene seguire il Bluetooth.
@@ -58,6 +60,10 @@ le verifiche si usa un rilevatore.
 Ogni push fa partire la GitHub Action *Costruisci APK*. Dagli artefatti dell'esecuzione si scaricano
 `geiger-segnale-colleghi` (la versione da distribuire) e `geiger-segnale-apk` (debug, per leggere il diario).
 Sono firmati con la stessa chiave, tenuta nei segreti del repository, quindi gli aggiornamenti si installano sopra.
+
+La compilazione scarica il [kit Glyph Matrix di Nothing](https://github.com/Nothing-Developer-Programme/GlyphMatrix-Developer-Kit)
+dalla fonte ufficiale e ne controlla l'impronta. Non è in questo repository perché la sua licenza vieta di
+ridistribuirlo; la stessa licenza vieta l'**uso commerciale** dell'app senza il permesso scritto di Nothing.
 
 ## Fonti
 
