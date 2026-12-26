@@ -12,7 +12,8 @@ ti dice da che parte andare e i **clic da contatore Geiger** accelerano mentre t
    Il colore dice quanto fidarsi: contorno grigio = incerta, ambra = probabile, **verde = sicura**.
 3. **Segui la freccia**: più ti avvicini, più i clic sono fitti. Dai 4 m in giù il telefono
    vibra, sempre più spesso. Sotto ~0,8 m appare **QUI**, con allarme e vibrazione forte; sui Nothing con la
-   Glyph Matrix (Phone (3) e Phone (4a) Pro) lampeggiano anche le luci sul retro.
+   Glyph Matrix (Phone (3) e Phone (4a) Pro) lampeggiano anche le luci sul retro
+   (Nothing OS le tiene spente quando il telefono è appoggiato a schermo in su).
 
 Se la freccia resta incerta, svolta di lato: camminando sempre dritto, destra e sinistra danno lo stesso segnale.
 *Azzera freccia* ricomincia da capo (utile se il dispositivo si è spostato). *Calibra 1 m*: mettiti a 1 m dal
