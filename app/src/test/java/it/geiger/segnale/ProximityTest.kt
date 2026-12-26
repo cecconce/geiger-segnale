@@ -68,6 +68,19 @@ class ProximityTest {
     }
 
     @Test
+    fun `la scansione Bluetooth si riavvia prima del limite di Android e se tace`() {
+        val limite = 5 * 60_000L // misurato: dopo 5 minuti il telefono smette di consegnare letture
+        assertFalse("tutto regolare", bleScanNeedsRestart(100_000, 0, 99_000))
+        assertTrue("prima del limite", bleScanNeedsRestart(limite - 60_000, 0, limite - 60_000))
+        assertTrue("muta da 16 s", bleScanNeedsRestart(100_000, 0, 84_000))
+        // Dove non trasmette nessuno: mai più di 5 avvii in 30 s, altrimenti Android blocca tutto
+        var avvii = 0
+        var avviata = 0L
+        for (t in 0L..30_000L step 250) if (bleScanNeedsRestart(t, avviata, 0)) { avvii++; avviata = t }
+        assertTrue("$avvii avvii in 30 s", avvii in 1..3)
+    }
+
+    @Test
     fun `127 vuol dire misura non disponibile e va scartato`() {
         for (r in listOf(127, 21, -127)) assertTrue("$r", !isRealRssi(r))
         for (r in listOf(-126, -95, -40, -5)) assertTrue("$r", isRealRssi(r))

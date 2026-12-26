@@ -32,8 +32,8 @@ android {
         applicationId = "it.geiger.segnale"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "3.4"
+        versionCode = 10
+        versionName = "3.5"
     }
     if (keystorePath != null) {
         signingConfigs.create("fissa") {

@@ -132,6 +132,7 @@ class MainActivity : Activity() {
 
     // ---- scansioni
     private var bleStartedAt = 0L
+    private var lastBleResult = 0L
     private var lastWifiScan = 0L
     private var lastDiscovery = 0L
     private var scanStartedAt = 0L
@@ -609,6 +610,7 @@ class MainActivity : Activity() {
 
     private val bleCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
+            lastBleResult = SystemClock.elapsedRealtime()
             val rec = result.scanRecord
             val id = result.device.address
             var name = rec?.deviceName ?: ""
@@ -709,8 +711,7 @@ class MainActivity : Activity() {
         }
         // Android accetta 4 scansioni WiFi ogni 2 minuti: le distribuisco, una ogni 31 s.
         if (now - lastWifiScan > 31_000) { lastWifiScan = now; wifi?.startScan() }
-        // Dopo 30 minuti Android declassa le scansioni BLE: la riavvio prima.
-        if (bleStartedAt > 0 && now - bleStartedAt > 20 * 60_000) { stopBle(); startBle() }
+        if (bleStartedAt > 0 && bleScanNeedsRestart(now, bleStartedAt, lastBleResult)) { stopBle(); startBle() }
         val every = when {
             target == null -> DISCOVERY_EVERY
             target.radio == Radio.CLASSIC -> 14_000L
