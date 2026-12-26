@@ -3,6 +3,8 @@ package it.geiger.segnale
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.bluetooth.BluetoothClass
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanRecord
@@ -15,41 +17,71 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.location.LocationManager
+import android.media.AudioManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.text.TextUtils
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
 import android.view.WindowManager
-import android.widget.ArrayAdapter
+import android.widget.AbsListView
+import android.widget.BaseAdapter
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
+import java.io.File
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
 
-@SuppressLint("MissingPermission")
+/**
+ * Due schermate:
+ *  1. ELENCO: tutti i dispositivi Bluetooth e WiFi sentiti finora, dal più vicino. Ne tocchi uno...
+ *  2. RICERCA: ...e una freccia ti porta da lui, con i clic che accelerano mentre ti avvicini.
+ *
+ * Tutti i tempi sono in millisecondi dall'accensione (elapsedRealtime), lo stesso orologio
+ * che Android usa per datare scansioni e sensori.
+ */
+@SuppressLint("MissingPermission", "SetTextI18n")
 @Suppress("DEPRECATION")
 class MainActivity : Activity() {
 
-    private enum class Mode { BLUETOOTH, WIFI }
+    /** @property staleMs dopo quanto silenzio il segnale si considera perso (il WiFi è lento di suo). */
+    private enum class Radio(val label: String, val staleMs: Long) {
+        BLE("Bluetooth", 6_000), CLASSIC("Bluetooth", 40_000), WIFI("WiFi", 45_000)
+    }
 
-    private class Source(val id: String, now: Long) {
+    private enum class Filter { ALL, BLUETOOTH, WIFI }
+
+    private class Source(val id: String, var radio: Radio, val firstSeen: Long) {
         var name = ""
-        var rssi = -100
-        val firstSeen = now
-        var lastSeen = now
+        var lastSeen = Long.MIN_VALUE / 2
         var cls = Classification(Kind.OTHER, "")
-        var activityTime = 0L
+        var activityTime = Long.MIN_VALUE / 2
         val kalman = RssiKalman()
         var filtered = -100.0
 
@@ -66,59 +98,81 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Dove ero e verso dove guardavo a un certo istante. */
+    private class Fix(val time: Long, val x: Double, val y: Double, val heading: Double)
+
+    // ---- dispositivi
     private val sources = HashMap<String, Source>()
-    private var shownIds = listOf<String>()
-    private var mode = Mode.BLUETOOTH
-    private var targetId: String? = null    // scelto da te (tocco su una riga della lista)
-    private var followedId: String? = null  // quello che il Geiger segue: il bersaglio o, in AUTO, il più vicino sospetto
-    private var soundOn = true
-    private var onlySuspects = false
+    private var rows = listOf<Source>()
+    private var filter = Filter.ALL
+    private var roomIds = mutableSetOf<String>()
+    private var connectedBssid: String? = null
+    private var lastSort = 0L
+    private var fingerDown = false
+    private var scrolling = false
+
+    // ---- ricerca
+    private var targetId: String? = null
+    private val locator = SourceLocator()
+    private val tracker = StepTracker()
+    private val trail = ArrayDeque<Fix>()
+    private var heading = 0.0
+    private var estimate: SourceLocator.Estimate? = null
+    private var arrowShown = false
     private var veryClose = false
-    /**
-     * Dispositivo *fisico* seguito: gli auricolari usano più indirizzi (uno per auricolare,
-     * e cambiano nel tempo) ma hanno lo stesso nome, così AUTO non salta da uno all'altro.
-     */
-    private var followedKey: String? = null
+    private var soundOn = true
     private var lastVibration = 0L
-    private var hintOverride: String? = null
-    private var hintUntil = 0L
+    private var flashText: String? = null
+    private var flashUntil = 0L
+
+    // ---- scansioni
+    private var bleStartedAt = 0L
+    private var lastWifiScan = 0L
+    private var lastDiscovery = 0L
+    private var receiverOn = false
 
     private val geiger = GeigerEngine()
     private val handler = Handler(Looper.getMainLooper())
     private val prefs by lazy { getSharedPreferences("geiger", MODE_PRIVATE) }
-    private var rssiAt1m = -60.0
-    private var baseline = mutableSetOf<String>()
+    private var btAt1m = -60.0
+    private var wifiAt1m = -42.0
 
-    private lateinit var btnBt: Button
-    private lateinit var btnWifi: Button
-    private lateinit var btnFilter: Button
-    private lateinit var btnSound: Button
+    private lateinit var listScreen: LinearLayout
+    private lateinit var searchScreen: LinearLayout
+    private lateinit var countText: TextView
+    private lateinit var listHint: TextView
+    private lateinit var chips: Map<Filter, Button>
+    private lateinit var arrow: ArrowView
     private lateinit var gauge: GeigerGaugeView
-    private lateinit var radar: RadarView
     private lateinit var targetText: TextView
-    private lateinit var detailText: TextView
-    private lateinit var hintText: TextView
-    private lateinit var adapter: ArrayAdapter<String>
+    private lateinit var distanceText: TextView
+    private lateinit var guideText: TextView
+    private lateinit var btnSound: Button
 
     private val wifi by lazy { applicationContext.getSystemService(WifiManager::class.java) }
     private val btAdapter by lazy { getSystemService(BluetoothManager::class.java)?.adapter }
+    private val sensors by lazy { getSystemService(SensorManager::class.java) }
+    private val audio by lazy { getSystemService(AudioManager::class.java) }
     private val vibrator: Vibrator? by lazy {
         if (Build.VERSION.SDK_INT >= 31) getSystemService(VibratorManager::class.java)?.defaultVibrator
         else getSystemService(Vibrator::class.java)
     }
 
-    // ---------------------------------------------------------------- UI
+    // ------------------------------------------------------- Ciclo di vita
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        rssiAt1m = prefs.getFloat("rssi1m", -60f).toDouble()
-        baseline = prefs.getStringSet("baseline", emptySet())!!.toMutableSet()
+        btAt1m = prefs.getFloat("rssi1m", -60f).toDouble()
+        wifiAt1m = prefs.getFloat("rssi1mWifi", -42f).toDouble()
+        roomIds = prefs.getStringSet("baseline", emptySet())!!.toMutableSet()
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(28), dp(10), dp(6))
+        listScreen = buildListScreen()
+        searchScreen = buildSearchScreen()
+        val root = FrameLayout(this).apply {
             setBackgroundColor(Color.rgb(10, 13, 10))
+            addView(listScreen, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(searchScreen, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         }
         // Da Android 15 le app vengono disegnate anche sotto barra di stato e barra dei gesti:
         // senza questo, la prima riga di pulsanti finisce sotto l'orologio e non si tocca.
@@ -131,219 +185,383 @@ class MainActivity : Activity() {
             } else {
                 top = insets.systemWindowInsetTop; bottom = insets.systemWindowInsetBottom
             }
-            v.setPadding(dp(10), top + dp(4), dp(10), bottom + dp(2))
+            v.setPadding(dp(12), top + dp(6), dp(12), bottom + dp(4))
             insets
         }
-        val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        btnBt = smallButton("Bluetooth") { switchMode(Mode.BLUETOOTH) }
-        btnWifi = smallButton("WiFi") { switchMode(Mode.WIFI) }
-        btnFilter = smallButton("") { onlySuspects = !onlySuspects; refreshUi() }
-        for (b in listOf(btnBt, btnWifi, btnFilter)) modeRow.addView(b, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        root.addView(modeRow)
-
-        gauge = GeigerGaugeView(this).apply { engine = geiger }
-        root.addView(gauge, LinearLayout.LayoutParams(MATCH_PARENT, dp(118)).apply { topMargin = dp(4) })
-
-        radar = RadarView(this)
-        root.addView(radar, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1.35f).apply { topMargin = dp(4) })
-
-        targetText = TextView(this).apply {
-            textSize = 16f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
-            typeface = Typeface.DEFAULT_BOLD; maxLines = 1
-        }
-        detailText = TextView(this).apply {
-            textSize = 14f; setTextColor(Color.rgb(90, 255, 140)); gravity = Gravity.CENTER
-            typeface = Typeface.MONOSPACE; maxLines = 1
-        }
-        hintText = TextView(this).apply {
-            textSize = 12f; setTextColor(Color.LTGRAY); gravity = Gravity.CENTER; maxLines = 2
-        }
-        root.addView(targetText, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        root.addView(detailText, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        root.addView(hintText, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-
-        val actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        btnSound = smallButton("") { toggleSound() }
-        val btnCal = smallButton("Calibra 1 m") { calibrate() }
-        val btnBase = smallButton("Aula vuota") { memorizeRoom() }
-        btnBase.setOnLongClickListener { baseline.clear(); saveBaseline(); flash("Aula dimenticata."); true }
-        for (b in listOf(btnSound, btnCal, btnBase)) actionRow.addView(b, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        root.addView(actionRow)
-
-        adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf())
-        val list = ListView(this).apply {
-            adapter = this@MainActivity.adapter
-            setOnItemClickListener { _, _, pos, _ -> selectTarget(shownIds.getOrNull(pos)) }
-        }
-        root.addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         setContentView(root)
-        refreshUi()
+        showScreens()
     }
 
     override fun onResume() {
         super.onResume()
         if (hasPermissions()) startScanning() else requestPermissions(neededPermissions(), 1)
-        geiger.muted = !soundOn
-        geiger.start()
+        if (targetId != null) startTracking() // mentre l'app era chiusa potresti esserti spostato
         handler.post(ticker)
     }
 
     override fun onPause() {
         super.onPause()
-        stopScanning()
-        geiger.stop()
         handler.removeCallbacks(ticker)
+        stopScanning()
+        stopTracking()
     }
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
         if (hasPermissions()) startScanning()
-        else flash("Servono i permessi Bluetooth/WiFi/posizione per funzionare.", 10_000)
+        else flash("Servono i permessi Bluetooth, WiFi e posizione per funzionare.", 10_000)
     }
 
-    private fun switchMode(m: Mode) {
-        if (m == mode) return
-        stopScanning()
-        mode = m
-        sources.clear(); selectTarget(null)
-        if (hasPermissions()) startScanning()
-        refreshUi()
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (targetId != null) backToList() else super.onBackPressed()
     }
 
-    /** Tocco su una fonte: la segui. Ritoccarla torna alla modalità AUTO. */
-    private fun selectTarget(id: String?) {
-        targetId = if (id != null && id == targetId) null else id
-        followedId = targetId
-        geiger.clicksPerSecond = 0.0
-        refreshUi()
-    }
+    // ---------------------------------------------------- Schermata elenco
 
-    private fun toggleSound() {
-        soundOn = !soundOn
-        geiger.muted = !soundOn
-        refreshUi()
-    }
+    private fun buildListScreen() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        addView(label(22f, Color.WHITE, bold = true).apply { text = "Cosa cerchi?"; gravity = Gravity.START })
+        countText = label(13f, Color.rgb(160, 172, 163)).apply { gravity = Gravity.START }
+        addView(countText)
 
-    /** Metti la fonte seguita a 1 m esatto e premi: da lì in poi le distanze sono tarate su di lei. */
-    private fun calibrate() {
-        val s = followedId?.let { sources[it] }
-        if (s == null || System.currentTimeMillis() - s.lastSeen > 3_000) {
-            flash("Scegli una fonte, mettila a 1 m dal telefono e ripremi."); return
+        val row = LinearLayout(context)
+        chips = mapOf(
+            Filter.ALL to button("Tutti") { setFilter(Filter.ALL) },
+            Filter.BLUETOOTH to button("Bluetooth") { setFilter(Filter.BLUETOOTH) },
+            Filter.WIFI to button("WiFi") { setFilter(Filter.WIFI) },
+        )
+        chips.values.forEach { row.addView(it, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)) }
+        addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
+
+        val list = ListView(context).apply {
+            adapter = rowsAdapter
+            divider = ColorDrawable(Color.rgb(32, 40, 34)); dividerHeight = 1
+            setOnItemClickListener { _, _, pos, _ -> rows.getOrNull(pos)?.let { search(it) } }
+            // Mentre tocchi o scorri, l'elenco non si muove: altrimenti sceglieresti la riga sbagliata.
+            setOnTouchListener { _, e ->
+                fingerDown = e.actionMasked != MotionEvent.ACTION_UP && e.actionMasked != MotionEvent.ACTION_CANCEL
+                false
+            }
+            setOnScrollListener(object : AbsListView.OnScrollListener {
+                override fun onScrollStateChanged(v: AbsListView, state: Int) {
+                    scrolling = state != AbsListView.OnScrollListener.SCROLL_STATE_IDLE
+                }
+                override fun onScroll(v: AbsListView, first: Int, visible: Int, total: Int) = Unit
+            })
         }
-        rssiAt1m = s.filtered
-        prefs.edit().putFloat("rssi1m", rssiAt1m.toFloat()).apply()
-        flash("Calibrato: a 1 m = ${rssiAt1m.toInt()} dBm.")
+        addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { topMargin = dp(4) })
+
+        listHint = label(12.5f, Color.LTGRAY).apply { maxLines = 2; minLines = 2 }
+        addView(listHint)
+        val base = button("Segna come aula vuota") { memorizeRoom() }
+        base.setOnLongClickListener { roomIds.clear(); saveBaseline(); flash("Aula dimenticata."); true }
+        addView(base, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
 
-    /** Da fare ad aula vuota: proiettore, LIM, il tuo telefono... da ora in poi vengono ignorati. */
+    private val rowsAdapter = object : BaseAdapter() {
+        override fun getCount() = rows.size
+        override fun getItem(position: Int) = rows[position]
+        override fun getItemId(position: Int) = position.toLong()
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val row = convertView as? DeviceRow ?: DeviceRow(this@MainActivity)
+            val s = rows[position]
+            val age = SystemClock.elapsedRealtime() - s.lastSeen
+            val gone = age > s.radio.staleMs
+            val room = s.id in roomIds
+            val info = listOf(
+                s.radio.label,
+                if (gone) "visto ${ago(age)} fa" else "≈ %.1f m".format(metersOf(s)),
+                if (gone) "" else s.cls.activity.label,
+                if (s.id == connectedBssid) "connessa" else "",
+                if (room) "dell'aula" else "",
+                s.id.takeLast(5),
+            ).filter { it.isNotBlank() }.joinToString(" · ")
+            val score = scoreOf(s)
+            val color = when {
+                room || gone -> Color.rgb(70, 78, 72)
+                score >= 60 -> Color.rgb(255, 80, 60)
+                score >= 30 -> Color.rgb(255, 190, 60)
+                else -> Color.rgb(60, 190, 100)
+            }
+            row.bind(
+                iconOf(s), titleOf(s), info, s.cls.activity.inUse && !gone, color, s.filtered.toInt(),
+                ((s.filtered - at1m(s) + 40) / 45).toFloat().coerceIn(0f, 1f), dim = gone,
+            )
+            return row
+        }
+    }
+
+    private fun setFilter(f: Filter) { filter = f; lastSort = 0L; refreshList() }
+
+    /** I valori si aggiornano ogni secondo, l'ordine solo ogni 5: così le righe non scappano. */
+    private fun refreshList() {
+        chips.forEach { (f, b) -> b.alpha = if (f == filter) 1f else 0.45f }
+        val nBt = sources.values.count { it.radio != Radio.WIFI }
+        countText.text = "${sources.size} dispositivi: $nBt Bluetooth, ${sources.size - nBt} WiFi"
+        val now = SystemClock.elapsedRealtime()
+        listHint.text = flashText?.takeIf { now < flashUntil }
+            ?: "Tocca un dispositivo e la freccia ti porta da lui. I più vicini sono in alto, chi sparisce resta in fondo."
+        if (fingerDown || scrolling) return
+        if (now - lastSort > 5_000 || rows.size < 5) {
+            lastSort = now
+            rows = sources.values.filter {
+                filter == Filter.ALL || (it.radio == Radio.WIFI) == (filter == Filter.WIFI)
+            }.sortedWith(
+                compareBy<Source> { now - it.lastSeen > it.radio.staleMs }.thenBy { it.id in roomIds }
+                    .thenByDescending { it.filtered - at1m(it) }
+            )
+        }
+        rowsAdapter.notifyDataSetChanged()
+    }
+
+    /** Da fare ad aula vuota: proiettore, LIM, il tuo telefono... restano in elenco, ma in fondo e grigi. */
     private fun memorizeRoom() {
-        baseline.addAll(sources.keys)
+        roomIds.addAll(sources.keys)
         saveBaseline()
-        flash("Memorizzate ${baseline.size} fonti dell'aula (tieni premuto per azzerare).")
+        flash("${roomIds.size} dispositivi segnati come dell'aula (tieni premuto per annullare).")
     }
 
     private fun saveBaseline() {
-        prefs.edit().putStringSet("baseline", HashSet(baseline)).apply()
-        refreshUi()
+        prefs.edit().putStringSet("baseline", HashSet(roomIds)).apply()
+        lastSort = 0L
+    }
+
+    // --------------------------------------------------- Schermata ricerca
+
+    private fun buildSearchScreen() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        val top = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+        top.addView(button("‹ Elenco") { backToList() }, LinearLayout.LayoutParams(dp(104), WRAP_CONTENT))
+        targetText = label(17f, Color.WHITE, bold = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        top.addView(targetText, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(8) })
+        addView(top)
+
+        arrow = ArrowView(context)
+        addView(arrow, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        guideText = label(19f, Color.WHITE, bold = true).apply { minLines = 2; maxLines = 2 }
+        addView(guideText)
+        distanceText = label(15f, Color.rgb(90, 255, 140)).apply { typeface = Typeface.MONOSPACE; maxLines = 1 }
+        addView(distanceText)
+        gauge = GeigerGaugeView(context).apply { engine = geiger }
+        addView(gauge, LinearLayout.LayoutParams(MATCH_PARENT, dp(118)).apply { topMargin = dp(6) })
+
+        val row = LinearLayout(context)
+        btnSound = button("") { soundOn = !soundOn; applySound() }
+        for (b in listOf(btnSound, button("Calibra 1 m") { calibrate() }, button("Azzera freccia") { startTracking() }))
+            row.addView(b, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        addView(row)
+    }
+
+    private fun search(s: Source) {
+        targetId = s.id
+        flashUntil = 0L
+        // La ricerca "classica" occupa la stessa radio delle scansioni BLE: ora serve tutta al bersaglio.
+        if (s.radio != Radio.CLASSIC) runCatching { btAdapter?.cancelDiscovery() }
+        startTracking()
+        applySound()
+        showScreens()
+        updateSearch(SystemClock.elapsedRealtime(), true)
+    }
+
+    private fun backToList() {
+        targetId = null
+        stopTracking()
+        lastSort = 0L
+        showScreens()
+        refreshList()
+    }
+
+    private fun showScreens() {
+        listScreen.visibility = if (targetId == null) View.VISIBLE else View.GONE
+        searchScreen.visibility = if (targetId == null) View.GONE else View.VISIBLE
+    }
+
+    private fun applySound() {
+        geiger.muted = !soundOn
+        btnSound.text = if (soundOn) "🔊 Suono" else "📳 Solo vibra"
+    }
+
+    /** Metti il dispositivo a 1 m esatto e premi: da lì in poi le distanze sono tarate su di lui. */
+    private fun calibrate() {
+        val s = targetId?.let { sources[it] } ?: return
+        if (SystemClock.elapsedRealtime() - s.lastSeen > s.radio.staleMs) {
+            flash("Segnale perso: avvicinati e riprova."); return
+        }
+        if (s.radio == Radio.WIFI) wifiAt1m = s.filtered else btAt1m = s.filtered
+        prefs.edit().putFloat("rssi1m", btAt1m.toFloat()).putFloat("rssi1mWifi", wifiAt1m.toFloat()).apply()
+        flash("Calibrato: a 1 m = ${s.filtered.toInt()} dBm.")
+    }
+
+    // ------------------------------------------- Passi, direzione, freccia
+
+    private val sensorListener = object : SensorEventListener {
+        private val r = FloatArray(9)
+        override fun onSensorChanged(e: SensorEvent) {
+            val t = e.timestamp / 1_000_000
+            if (e.sensor.type == Sensor.TYPE_ACCELEROMETER) {
+                tracker.onAccel(e.values[0], e.values[1], e.values[2], t, heading)
+                return
+            }
+            SensorManager.getRotationMatrixFromVector(r, e.values)
+            heading = headingFromRotation(r)
+            arrow.headingRad = heading
+            if (trail.isEmpty() || t - trail.last().time >= 100) {
+                trail.addLast(Fix(t, tracker.x, tracker.y, heading))
+                if (trail.size > 150) trail.removeFirst() // 15 secondi
+            }
+        }
+        override fun onAccuracyChanged(s: Sensor?, a: Int) = Unit
+    }
+
+    /** Ricomincia da qui: posizione zero, nessuna misura, freccia da ricalcolare. */
+    private fun startTracking() {
+        stopTracking()
+        locator.reset(); tracker.reset(); trail.clear()
+        estimate = null; arrowShown = false; veryClose = false
+        val sm = sensors
+        // "Game" = giroscopio senza bussola: al chiuso il ferro di banchi e pareti la fa sbagliare,
+        // e a me basta sapere di quanto giri, non dov'è il nord.
+        val rot = sm?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR) ?: sm?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+        val acc = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        if (rot == null || acc == null) {
+            flash("Questo telefono non ha il giroscopio: niente freccia, segui i clic.", 10_000)
+        } else {
+            sm?.registerListener(sensorListener, rot, SensorManager.SENSOR_DELAY_GAME)
+            sm?.registerListener(sensorListener, acc, SensorManager.SENSOR_DELAY_GAME)
+        }
+        geiger.start()
+        val s = targetId?.let { sources[it] }
+        log("--- ${s?.let { titleOf(it) }} ${s?.radio} a1m=${s?.let { at1m(it) }}", restart = true)
+    }
+
+    private fun stopTracking() {
+        sensors?.unregisterListener(sensorListener)
+        geiger.clicksPerSecond = 0.0; geiger.alarm = false
+        geiger.stop()
+    }
+
+    private fun updateSearch(now: Long, estimateNow: Boolean) {
+        val s = targetId?.let { sources[it] } ?: return
+        val lost = now - s.lastSeen > s.radio.staleMs
+        val meters = metersOf(s)
+        veryClose = !lost && updateVeryClose(veryClose, meters)
+        geiger.clicksPerSecond = if (lost) 0.0 else rssiToClicksPerSecond(s.filtered, at1m(s))
+        geiger.alarm = veryClose
+        if (veryClose && now - lastVibration > 450) {
+            lastVibration = now
+            vibrator?.vibrate(VibrationEffect.createOneShot(70, VibrationEffect.DEFAULT_AMPLITUDE))
+        }
+
+        if (estimateNow) {
+            val e = locator.estimate(tracker.x, tracker.y, at1m(s), now)
+            estimate = e
+            // Isteresi: appare sopra 0,3 e sparisce sotto 0,2, per non lampeggiare
+            arrowShown = e != null && e.confidence > (if (arrowShown) 0.2 else ArrowView.SHOW)
+            log("%d passi=%d x=%.1f y=%.1f dir=%.0f rssi=%.0f pose=%d freccia=%s sic=%.2f".format(
+                now / 1000, tracker.steps, tracker.x, tracker.y, Math.toDegrees(heading), s.filtered,
+                locator.poseCount, e?.let { "%.0f".format(Math.toDegrees(it.bearingRad)) } ?: "-", e?.confidence ?: 0.0,
+            ))
+        }
+        val e = estimate?.takeIf { arrowShown }
+        arrow.bearingRad = e?.bearingRad
+        arrow.confidence = e?.confidence ?: 0.0
+        arrow.progress = min(tracker.steps / STEPS_NEEDED.toFloat(), locator.poseCount / 5f)
+        arrow.veryClose = veryClose
+        arrow.lost = lost
+
+        targetText.text = "${iconOf(s)} ${titleOf(s)}"
+        val act = s.cls.activity.label.let { if (it.isBlank()) "" else "  $it" }
+        distanceText.text = if (lost) "nessun segnale da ${ago(now - s.lastSeen)}"
+        else "≈ %.1f m   %d dBm%s".format(meters, s.filtered.toInt(), act)
+        distanceText.setTextColor(if (s.cls.activity.inUse) Color.rgb(255, 120, 95) else Color.rgb(90, 255, 140))
+        guideText.text = guide(now, s, e, lost)
+        gauge.cps = geiger.clicksPerSecond
+        gauge.caption = if (lost) "--" else "%.1f m".format(meters)
+        gauge.alarm = veryClose
+    }
+
+    private fun guide(now: Long, s: Source, e: SourceLocator.Estimate?, lost: Boolean): String {
+        flashText?.takeIf { now < flashUntil }?.let { return it }
+        val slowWifi = s.radio == Radio.WIFI && s.id != connectedBssid
+        return when {
+            lost && slowWifi -> "Aspetto la prossima lettura WiFi (una ogni 30 secondi circa)"
+            lost -> "Segnale perso: torna dove lo sentivi"
+            veryClose -> "MOLTO VICINO: guarda qui intorno, entro un metro"
+            soundOn && audio?.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 -> "Volume a zero: alzalo per sentire i clic"
+            e == null && slowWifi -> "WiFi lento: fai qualche passo e aspetta 30 secondi, più volte"
+            e == null && tracker.steps < STEPS_NEEDED -> "Cammina: ancora ${STEPS_NEEDED - tracker.steps} passi per la freccia"
+            e == null -> "Non è ancora chiaro: svolta di lato e fai altri passi"
+            else -> {
+                val a = Math.toDegrees(atan2(sin(e.bearingRad - heading), cos(e.bearingRad - heading)))
+                val side = if (a > 0) "destra" else "sinistra"
+                val where = when {
+                    abs(a) < 25 -> "Vai dritto"
+                    abs(a) < 70 -> "Un po' a $side"
+                    abs(a) < 140 -> "Gira a $side"
+                    else -> "È dietro di te: girati"
+                }
+                if (e.confidence >= ArrowView.LIKELY) where else "Forse: ${where.lowercase()}\n(cammina ancora per esserne sicuro)"
+            }
+        }
     }
 
     // ------------------------------------------------- Cuore della logica
 
-    private fun metersOf(s: Source) = rssiToMeters(s.filtered, s.cls.rssiAt1m?.toDouble() ?: rssiAt1m)
+    /** Segnale atteso a 1 m: dichiarato dal beacon, oppure quello calibrato per il suo tipo di radio. */
+    private fun at1m(s: Source) = s.cls.rssiAt1m?.toDouble() ?: if (s.radio == Radio.WIFI) wifiAt1m else btAt1m
 
-    private fun scoreOf(s: Source) = suspicionScore(s.cls.kind, s.cls.activity, metersOf(s), s.id in baseline)
+    private fun metersOf(s: Source) = rssiToMeters(s.filtered, at1m(s))
 
-    /** Nuova misura per una fonte. */
-    private fun onReading(id: String, name: String, rssi: Int, cls: Classification) {
-        val now = System.currentTimeMillis()
-        val s = sources.getOrPut(id) { Source(id, now) }
+    private fun scoreOf(s: Source) = suspicionScore(s.cls.kind, s.cls.activity, metersOf(s), s.id in roomIds)
+
+    /**
+     * Nuova misura. [measuredAt] è quando la radio l'ha presa davvero: Android riconsegna anche
+     * letture WiFi vecchie, che messe nel posto dove sei adesso manderebbero la freccia fuori strada.
+     */
+    private fun onReading(id: String, radio: Radio, name: String, rssi: Int, cls: Classification, measuredAt: Long) {
+        val now = SystemClock.elapsedRealtime()
+        val s = sources.getOrPut(id) { Source(id, radio, now) }
+        if (measuredAt <= s.lastSeen) return
         if (name.isNotBlank()) s.name = name
-        s.rssi = rssi
-        s.lastSeen = now
+        if (radio == Radio.CLASSIC && s.radio == Radio.BLE) return // la scala di potenza è diversa
+        s.radio = radio
+        s.lastSeen = min(measuredAt, now)
         s.merge(cls, now)
         s.filtered = s.kalman.update(rssi.toDouble())
-        if (id == followedId) updateGeiger(s)
+        if (id != targetId) return
+        val fix = trail.minByOrNull { abs(it.time - measuredAt) } ?: return
+        if (abs(fix.time - measuredAt) < 1_000) locator.add(fix.x, fix.y, fix.heading, rssi.toDouble(), now)
     }
 
-    private fun keyOf(s: Source) = if (s.name.isNotBlank()) "n:${s.name}" else "i:${s.id}"
-
-    private fun updateGeiger(s: Source) {
-        geiger.clicksPerSecond = rssiToClicksPerSecond(s.filtered)
-        veryClose = updateVeryClose(veryClose, metersOf(s))
-        geiger.alarm = veryClose
-    }
-
-    /** Ogni 250 ms: radar, testi, fonti sparite, MAC cambiati, lista. */
     private val ticker = object : Runnable {
         var tick = 0
         override fun run() {
-            val now = System.currentTimeMillis()
-            sources.values.removeAll { now - it.lastSeen > 25_000 && it.id != targetId }
-            if (mode == Mode.WIFI) {
-                if (tick % 3 == 0) pollConnectedWifi()
-                if (tick % 16 == 0) wifi?.startScan()
-            }
-            relockIfAddressChanged(now)
-            chooseFollowed(now)
-
-            val f = followedId?.let { sources[it] }
-            if (f != null && now - f.lastSeen < 5_000) updateGeiger(f)
-            else { geiger.clicksPerSecond = 0.0; veryClose = false; geiger.alarm = false }
-
-            if (veryClose && now - lastVibration > 450) {
-                lastVibration = now
-                vibrator?.vibrate(VibrationEffect.createOneShot(70, VibrationEffect.DEFAULT_AMPLITUDE))
-            }
-            updateRadar(now)
-            updateTexts(now)
-            if (tick % 4 == 0) refreshList()
+            val now = SystemClock.elapsedRealtime()
+            if (hasPermissions()) keepScanning(now, tick)
+            if (targetId != null) {
+                relockIfAddressChanged(now)
+                updateSearch(now, tick % 2 == 0)
+            } else if (tick % 4 == 0) refreshList()
             tick++
             handler.postDelayed(this, 250)
         }
     }
 
     /**
-     * Senza bersaglio scelto, il Geiger segue da solo la fonte sospetta (punteggio ≥ 40) più forte.
-     * Cambia solo se un'altra è più forte di almeno 3 dB, per non saltare avanti e indietro.
-     */
-    private fun chooseFollowed(now: Long) {
-        val chosen = targetId
-        if (chosen != null) {
-            followedId = chosen
-            followedKey = sources[chosen]?.let { keyOf(it) }
-            return
-        }
-        val candidates = sources.values.filter { now - it.lastSeen < 5_000 && scoreOf(it) >= 40 }
-        val best = candidates.maxByOrNull { it.filtered }
-        // "attuale" = la stessa fonte, oppure un altro indirizzo dello stesso dispositivo
-        val current = followedId?.let { sources[it] }?.takeIf { it in candidates }
-            ?: candidates.filter { keyOf(it) == followedKey }.maxByOrNull { it.filtered }
-        val next = when {
-            best == null -> null
-            current == null -> best
-            keyOf(best) == keyOf(current) -> best // stesso dispositivo, altro indirizzo: resta lui
-            best.filtered > current.filtered + 3 -> best
-            else -> current
-        }
-        followedId = next?.id
-        followedKey = next?.let { keyOf(it) }
-    }
-
-    /**
      * I telefoni cambiano indirizzo Bluetooth ogni ~15 minuti (MAC casuale, per la privacy).
      * Se il bersaglio sparisce e subito compare un dispositivo dello stesso tipo e con
-     * segnale simile, è quasi certamente lui: lo riagganciamo.
+     * segnale simile, è quasi certamente lui: lo riagganciamo (la freccia resta valida).
      */
     private fun relockIfAddressChanged(now: Long) {
         val t = targetId?.let { sources[it] } ?: return
-        if (now - t.lastSeen < 4_000 || t.cls.kind == Kind.OTHER) return
+        if (t.radio != Radio.BLE || now - t.lastSeen < 4_000 || t.cls.kind == Kind.OTHER) return
         val c = sources.values.filter {
-            it !== t && it.firstSeen > t.lastSeen - 3_000 && now - it.lastSeen < 2_000 &&
+            it !== t && it.radio == Radio.BLE && it.firstSeen > t.lastSeen - 3_000 && now - it.lastSeen < 2_000 &&
                 it.cls.kind == t.cls.kind && it.cls.vendor == t.cls.vendor &&
                 abs(it.filtered - t.filtered) < 12
         }.maxByOrNull { it.filtered } ?: return
         targetId = c.id
-        followedId = c.id
-        flash("L'indirizzo è cambiato (MAC casuale): riagganciato.")
+        flash("Ha cambiato indirizzo Bluetooth: riagganciato", 2_500)
     }
 
     // ---------------------------------------------------------- Scansione
@@ -351,13 +569,13 @@ class MainActivity : Activity() {
     private val bleCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             val rec = result.scanRecord
-            val name = rec?.deviceName ?: ""
-            val cls = classifyRecord(rec, name)
-            runOnUiThread { onReading(result.device.address, name, result.rssi, cls) }
+            val id = result.device.address
+            var name = rec?.deviceName ?: ""
+            // Il nome di un dispositivo associato lo sa Android: lo chiedo una volta sola.
+            if (name.isBlank() && id !in sources) name = runCatching { result.device.name }.getOrNull() ?: ""
+            onReading(id, Radio.BLE, name, result.rssi, classifyRecord(rec, name), result.timestampNanos / 1_000_000)
         }
-        override fun onScanFailed(errorCode: Int) {
-            runOnUiThread { flash("Scansione Bluetooth fallita (codice $errorCode).", 8_000) }
-        }
+        override fun onScanFailed(errorCode: Int) = flash("Scansione Bluetooth fallita (codice $errorCode).", 8_000)
     }
 
     private fun classifyRecord(rec: ScanRecord?, name: String): Classification {
@@ -372,49 +590,94 @@ class MainActivity : Activity() {
 
     private fun uuid16(p: ParcelUuid): Int = ((p.uuid.mostSignificantBits ushr 32) and 0xFFFFL).toInt()
 
-    private val wifiReceiver = object : BroadcastReceiver() {
+    private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
-            wifi?.scanResults?.forEach { r ->
-                val ssid = r.SSID.ifBlank { "(rete nascosta)" }
-                onReading(r.BSSID, ssid, r.level, BleClassifier.classifyWifi(ssid))
+            when (i.action) {
+                WifiManager.SCAN_RESULTS_AVAILABLE_ACTION -> readWifiResults()
+                BluetoothDevice.ACTION_FOUND -> readClassicDevice(i)
             }
         }
     }
-    private var wifiReceiverOn = false
 
-    /** La rete a cui sei connesso si aggiorna molto più spesso delle scansioni. */
+    private fun readWifiResults() {
+        wifi?.scanResults?.forEach { r ->
+            val ssid = r.SSID.ifBlank { "(rete nascosta)" }
+            onReading(r.BSSID, Radio.WIFI, ssid, r.level, BleClassifier.classifyWifi(ssid), r.timestamp / 1000)
+        }
+    }
+
+    /** Bluetooth "classico": casse, auto, PC e telefoni con la schermata Bluetooth aperta. */
+    private fun readClassicDevice(i: Intent) {
+        val dev = i.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
+        val rssi = i.getShortExtra(BluetoothDevice.EXTRA_RSSI, Short.MIN_VALUE).toInt()
+        if (rssi < -120) return
+        val name = i.getStringExtra(BluetoothDevice.EXTRA_NAME) ?: ""
+        val kind = when (dev.bluetoothClass?.majorDeviceClass) {
+            BluetoothClass.Device.Major.PHONE -> Kind.PHONE
+            BluetoothClass.Device.Major.COMPUTER -> Kind.COMPUTER
+            BluetoothClass.Device.Major.AUDIO_VIDEO -> Kind.EARBUDS
+            BluetoothClass.Device.Major.WEARABLE -> Kind.WATCH
+            else -> Kind.OTHER
+        }
+        val cls = BleClassifier.classifyByName(name) ?: Classification(kind, "")
+        onReading(dev.address, Radio.CLASSIC, name, rssi, cls, SystemClock.elapsedRealtime())
+    }
+
+    /** La rete a cui sei connesso si aggiorna ogni 3 s, molto più spesso delle scansioni. */
     private fun pollConnectedWifi() {
-        val info = wifi?.connectionInfo ?: return
-        val bssid = info.bssid ?: return
-        if (bssid == "02:00:00:00:00:00" || info.rssi <= -127) return
+        val info = wifi?.connectionInfo
+        val bssid = info?.bssid
+        connectedBssid = bssid
+        if (info == null || bssid == null || bssid == "02:00:00:00:00:00" || info.rssi <= -127) return
         val ssid = info.ssid.trim('"')
-        onReading(bssid, "$ssid (connessa)", info.rssi, BleClassifier.classifyWifi(ssid))
+        onReading(bssid, Radio.WIFI, ssid, info.rssi, BleClassifier.classifyWifi(ssid), SystemClock.elapsedRealtime())
     }
 
     private fun startScanning() {
-        if (!locationEnabled()) flash("Attiva la Posizione/GPS: Android la richiede per le scansioni.", 8_000)
-        when (mode) {
-            Mode.BLUETOOTH -> {
-                val a = btAdapter
-                if (a == null || !a.isEnabled) { flash("Attiva il Bluetooth.", 8_000); return }
-                val settings = ScanSettings.Builder()
-                    .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-                    .build()
-                a.bluetoothLeScanner?.startScan(null, settings, bleCallback)
-            }
-            Mode.WIFI -> {
-                if (!wifiReceiverOn) {
-                    registerReceiver(wifiReceiver, IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION))
-                    wifiReceiverOn = true
-                }
-                wifi?.startScan()
-            }
+        if (!locationEnabled()) flash("Attiva la Posizione: Android la richiede per le scansioni.", 8_000)
+        if (!receiverOn) {
+            val f = IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION).apply { addAction(BluetoothDevice.ACTION_FOUND) }
+            // "Exported" perché gli avvisi Bluetooth arrivano da un'altra app di sistema.
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, RECEIVER_EXPORTED) else registerReceiver(receiver, f)
+            receiverOn = true
+        }
+        startBle()
+        readWifiResults()
+        lastWifiScan = 0L; lastDiscovery = 0L
+    }
+
+    private fun startBle() {
+        val a = btAdapter
+        if (a == null || !a.isEnabled) { flash("Bluetooth spento: vedo solo il WiFi.", 8_000); return }
+        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        a.bluetoothLeScanner?.startScan(null, settings, bleCallback)
+        bleStartedAt = SystemClock.elapsedRealtime()
+    }
+
+    private fun stopBle() { runCatching { btAdapter?.bluetoothLeScanner?.stopScan(bleCallback) } }
+
+    private fun keepScanning(now: Long, tick: Int) {
+        val target = targetId?.let { sources[it] }
+        if (tick % 12 == 0) pollConnectedWifi()
+        // Android accetta 4 scansioni WiFi ogni 2 minuti: le distribuisco, una ogni 31 s.
+        if (now - lastWifiScan > 31_000) { lastWifiScan = now; wifi?.startScan() }
+        // Dopo 30 minuti Android declassa le scansioni BLE: la riavvio prima.
+        if (bleStartedAt > 0 && now - bleStartedAt > 20 * 60_000) { stopBle(); startBle() }
+        val every = when {
+            target == null -> 45_000L
+            target.radio == Radio.CLASSIC -> 14_000L
+            else -> return
+        }
+        if (now - lastDiscovery > every && btAdapter?.isEnabled == true) {
+            lastDiscovery = now
+            runCatching { btAdapter?.startDiscovery() }
         }
     }
 
     private fun stopScanning() {
-        try { btAdapter?.bluetoothLeScanner?.stopScan(bleCallback) } catch (_: Exception) {}
-        if (wifiReceiverOn) { unregisterReceiver(wifiReceiver); wifiReceiverOn = false }
+        stopBle()
+        runCatching { btAdapter?.cancelDiscovery() }
+        if (receiverOn) { unregisterReceiver(receiver); receiverOn = false }
     }
 
     // ---------------------------------------------------------- Permessi
@@ -436,90 +699,42 @@ class MainActivity : Activity() {
     private fun locationEnabled(): Boolean =
         getSystemService(LocationManager::class.java)?.isLocationEnabled ?: true
 
-    // ------------------------------------------------------------ Display
+    // --------------------------------------------------------- Utilità
 
-    private fun displayName(s: Source): String {
-        val base = s.name.ifBlank { s.cls.vendor.ifBlank { s.cls.kind.label } }
-        return if (mode == Mode.BLUETOOTH) "$base ·${s.id.takeLast(5)}" else base
-    }
+    private fun titleOf(s: Source) = s.name.ifBlank { s.cls.vendor.ifBlank { "Senza nome" } }
 
-    private fun updateRadar(now: Long) {
-        radar.veryClose = veryClose
-        val f = followedId?.let { sources[it] }
-        radar.target = f?.let {
-            RadarView.Target(
-                meters = metersOf(it),
-                score = scoreOf(it),
-                label = "${it.cls.kind.icon} ${it.cls.activity.label.ifBlank { it.cls.kind.label }}",
-                inBaseline = it.id in baseline,
-                stale = now - it.lastSeen > 5_000,
-            )
-        }
-    }
+    private fun iconOf(s: Source) = if (s.cls.kind == Kind.OTHER) "🔵" else s.cls.kind.icon
 
-    private fun updateTexts(now: Long) {
-        val f = followedId?.let { sources[it] }
-        if (f == null) {
-            targetText.text = if (mode == Mode.BLUETOOTH) "AUTO · nessun dispositivo sospetto vicino" else "Nessuna fonte seguita"
-            detailText.text = "---"
-            gauge.cps = 0.0
-            gauge.caption = ""
-        } else {
-            val auto = targetId == null
-            targetText.text = (if (auto) "AUTO ▸ " else "▶ ") + "${f.cls.kind.icon} ${displayName(f)}"
-            val m = metersOf(f)
-            val act = f.cls.activity.label.let { if (it.isBlank()) "" else "  $it" }
-            detailText.text = if (now - f.lastSeen > 5_000) "segnale perso…"
-            else "≈%.1f m  %d dBm%s".format(m, f.filtered.toInt(), act)
-            detailText.setTextColor(if (f.cls.activity.inUse) Color.rgb(255, 90, 70) else Color.rgb(90, 255, 140))
-            gauge.cps = geiger.clicksPerSecond
-            gauge.caption = "%.1f m".format(m)
-        }
-        gauge.alarm = veryClose
-
-        hintText.text = when {
-            hintOverride != null && now < hintUntil -> hintOverride
-            veryClose -> "MOLTO VICINO: controlla banchi, astucci, tasche e zaini qui intorno."
-            f != null -> "Cammina verso dove i clic accelerano: più clic = più vicino. Il cerchio è la distanza stimata."
-            mode == Mode.WIFI -> "Le reti WiFi si aggiornano lentamente (limite Android). Cerca gli hotspot dei telefoni."
-            else -> "Cammina tra i banchi: il Geiger segue da solo il dispositivo sospetto più vicino."
-        }
-    }
-
-    private fun refreshList() {
-        val now = System.currentTimeMillis()
-        val sorted = sources.values
-            .filter { !onlySuspects || scoreOf(it) >= 30 || it.id == targetId }
-            .sortedWith(compareByDescending<Source> { scoreOf(it) }.thenByDescending { it.filtered })
-        shownIds = sorted.map { it.id }
-        adapter.clear()
-        adapter.addAll(sorted.map { s ->
-            val mark = when (s.id) { targetId -> "▶ "; followedId -> "◎ "; else -> "" }
-            val act = s.cls.activity.label.let { if (it.isBlank()) "" else " · $it" }
-            val room = if (s.id in baseline) "  (aula)" else ""
-            val age = if (now - s.lastSeen > 5_000) "  (non più visto)" else ""
-            "$mark${s.cls.kind.icon} ${displayName(s)}$act$room\n" +
-                "≈%.1f m · %d dBm · sospetto %d%s".format(metersOf(s), s.filtered.toInt(), scoreOf(s), age)
-        })
-    }
-
-    private fun refreshUi() {
-        btnBt.alpha = if (mode == Mode.BLUETOOTH) 1f else 0.5f
-        btnWifi.alpha = if (mode == Mode.WIFI) 1f else 0.5f
-        btnFilter.text = if (onlySuspects) "Solo sospetti ✓" else "Tutti"
-        btnSound.text = if (soundOn) "🔊 Suono" else "📳 Solo vibra"
-        refreshList()
-    }
+    private fun ago(ms: Long) = max(1, ms / 1000).let { if (it < 60) "$it s" else "${it / 60} min" }
 
     private fun flash(msg: String, ms: Long = 4_000) {
-        hintOverride = msg
-        hintUntil = System.currentTimeMillis() + ms
-        if (::hintText.isInitialized) hintText.text = msg
+        flashText = msg
+        flashUntil = SystemClock.elapsedRealtime() + ms
     }
 
-    private fun smallButton(text: String, onClick: () -> Unit) = Button(this).apply {
-        this.text = text; textSize = 12f; isAllCaps = false; setOnClickListener { onClick() }
+    /** Diario dell'ultima ricerca, solo nella memoria privata dell'app: serve a capire se la freccia sbaglia. */
+    private fun log(line: String, restart: Boolean = false) {
+        runCatching {
+            val f = File(filesDir, "diag.log")
+            if (restart) f.writeText(line + "\n") else if (f.length() < 1_000_000) f.appendText(line + "\n")
+        }
+    }
+
+    private fun label(size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
+        textSize = size; setTextColor(color); gravity = Gravity.CENTER
+        if (bold) typeface = Typeface.DEFAULT_BOLD
+    }
+
+    private fun button(text: String, onClick: () -> Unit) = Button(this).apply {
+        this.text = text; textSize = 13f; isAllCaps = false; maxLines = 1
+        setPadding(dp(4), paddingTop, dp(4), paddingBottom)
+        setOnClickListener { onClick() }
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private companion object {
+        /** Passi prima di aspettarsi una freccia: in simulazione dopo 8–15 l'errore tipico è 40°, dopo 30 è 10°. */
+        const val STEPS_NEEDED = 10
+    }
 }

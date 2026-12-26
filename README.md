@@ -1,30 +1,34 @@
 # Geiger Segnale
 
-App Android che trasforma il telefono in un "contatore Geiger" per segnali Bluetooth LE e WiFi:
-più clic = più vicino alla fonte. La versione 2 è pensata per trovare **telefoni, smartwatch e
-auricolari usati durante una verifica**.
+App Android che ti porta da un dispositivo Bluetooth o WiFi: lo scegli da un elenco, una **freccia**
+ti dice da che parte andare e i **clic da contatore Geiger** accelerano mentre ti avvicini.
+È pensata per trovare **telefoni, smartwatch e auricolari usati durante una verifica**.
 
-## Cosa si vede
+## Come si usa
 
-- **Quadrante Geiger**: ago con inerzia, scala in CPM (clic al minuto), LED dei clic, spia "VICINO".
-- **Radar della distanza**: la fonte seguita è un cerchio alla sua distanza stimata (scala logaritmica):
-  se camminando il cerchio si stringe, ti stai avvicinando.
-  Colori: verde = poco sospetto, ambra = da controllare, rosso = telefono/smartwatch o schermo acceso.
-  **Non mostra la direzione**: il telefono ha una sola antenna Bluetooth e misura quanto è forte il
-  segnale, non da dove arriva. La direzione la trovi camminando, seguendo i clic.
-- **Allarme "molto vicino"** (sotto ~0,8 m): bip acuto + vibrazione + bordo rosso. Col suono spento
-  ("Solo vibra") resta solo la vibrazione, adatta all'aula.
+1. **Scegli** dall'elenco: ci sono tutti i dispositivi sentiti, Bluetooth e WiFi insieme (volendo si filtra).
+   I più vicini stanno in alto; chi sparisce non viene tolto, scende in fondo in grigio.
+2. **Cammina** una decina di passi tenendo il telefono davanti a te: compare la freccia.
+   Il colore dice quanto fidarsi: contorno grigio = incerta, ambra = probabile, **verde = sicura**.
+3. **Segui la freccia**: più ti avvicini, più i clic sono fitti. Sotto ~0,8 m appare **QUI**, con bip e vibrazione.
 
-## Come si usa in aula
+Se la freccia resta incerta, svolta di lato: camminando sempre dritto, destra e sinistra danno lo stesso segnale.
+*Azzera freccia* ricomincia da capo (utile se il dispositivo si è spostato). *Calibra 1 m*: mettiti a 1 m dal
+dispositivo e premi, le distanze diventano più precise. *Segna come aula vuota*: i dispositivi fissi
+(proiettore, LIM...) restano in elenco ma in fondo (tieni premuto per annullare).
 
-1. **Ad aula vuota**: premi *Aula vuota*. Proiettore, LIM, il tuo telefono e i tuoi auricolari
-   verranno ignorati (tieni premuto il pulsante per azzerare).
-2. **Calibra 1 m** (una volta): tocca una fonte, mettila a 1 m dal telefono e premi il pulsante.
-   Un beacon iBeacon/Eddystone non ne ha bisogno: dichiara da solo la sua potenza a 1 m.
-3. Cammina tra i banchi: in **AUTO** il Geiger segue da solo il dispositivo sospetto più vicino.
-   Tocca una riga della lista per seguire un dispositivo preciso (ritocca per tornare ad AUTO).
-4. **Caldo/freddo**: fai qualche passo in una direzione. Se i clic accelerano e il cerchio si stringe
-   sei sulla strada giusta; se rallentano, torna indietro e prova un'altra direzione.
+## Come fa la freccia
+
+Un'antenna sola misura quanto è forte il segnale, non da dove arriva. L'app però conta i tuoi passi
+(accelerometro) e sa quanto giri (giroscopio), quindi ha misure prese in punti diversi: prova 504 posizioni
+possibili della fonte e tiene quelle che spiegano meglio tutte le letture, compreso il segnale che cala quando
+il tuo corpo fa da schermo (`SourceLocator.kt`).
+
+In 160 aule **simulate** la freccia verde era giusta entro 45° nel 96% dei casi. L'errore tipico è circa 40°
+dopo 8-15 passi, 20° dopo 15-30, 10° oltre i 30. Dal vivo dipende da muri, persone e da come tieni il telefono.
+
+**Il WiFi è più lento**: Android concede 4 scansioni ogni 2 minuti, quindi una lettura ogni 30 secondi circa.
+Fa eccezione la rete a cui sei connesso, letta ogni 3 secondi. Per il resto conviene seguire il Bluetooth.
 
 ## Cosa riesce a capire (e cosa no)
 
@@ -34,7 +38,7 @@ auricolari usati durante una verifica**.
 | Apple Watch, AirPods | Sì | AirPods soprattutto con la custodia aperta. |
 | Samsung Galaxy (tel/watch/buds) | Spesso | Dati costruttore Samsung (0x0075): non distingue telefono da auricolari. |
 | Altri Android | Poco | Un telefono Android di solito ascolta e non trasmette; si vedono meglio gli accessori collegati. |
-| Hotspot personale | Sì (modalità WiFi) | Una rete col nome di un telefono è quasi sempre un hotspot. |
+| Hotspot personale | Sì (WiFi) | Una rete col nome di un telefono è quasi sempre un hotspot. |
 | Telefono in modalità aereo con BT spento | **No** | Nessuna app lo può vedere: servono rilevatori RF per le bande cellulari. |
 
 L'RSSI è "ballerino" (±5 dB, e il corpo umano attenua parecchio): la distanza è una stima, utile per
@@ -44,7 +48,8 @@ l'app prova a riagganciare il bersaglio quando succede.
 ## Privacy e regole
 
 L'app ascolta solo pacchetti che i dispositivi trasmettono a tutti, non si collega a niente, non salva
-nulla sui dispositivi altrui (solo gli indirizzi di quelli fissi dell'aula, se premi *Aula vuota*).
+nulla sui dispositivi altrui, tranne gli indirizzi di quelli fissi dell'aula (se premi *Segna come aula vuota*)
+e un diario tecnico dell'ultima ricerca, che resta nella memoria privata dell'app e si cancella alla successiva.
 Disturbare le comunicazioni (jammer) è invece vietato. Conviene comunque avvisare la classe che durante
 le verifiche si usa un rilevatore.
 

@@ -35,4 +35,12 @@ class ProximityTest {
         val dopoPicco = k.update(-40.0)
         assertTrue("si muove verso il picco ma meno della metà: $dopoPicco", dopoPicco > -60.0 && dopoPicco < -50.0)
     }
+
+    @Test
+    fun `più ci si avvicina più i clic accelerano, e sempre di più`() {
+        val c = listOf(-90.0, -80.0, -70.0, -60.0, -50.0, -40.0).map { rssiToClicksPerSecond(it, -60.0) }
+        for (i in 1 until c.size) assertTrue("$c", c[i] > c[i - 1] * 1.8)
+        assertTrue("lontano: clic radi (${c.first()})", c.first() < 1.5)
+        assertTrue("attaccato: raffica (${c.last()})", c.last() > 40)
+    }
 }

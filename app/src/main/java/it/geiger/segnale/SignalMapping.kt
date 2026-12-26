@@ -1,23 +1,19 @@
 package it.geiger.segnale
 
+import kotlin.math.pow
+
 /**
  * Converte la potenza del segnale (RSSI, in dBm) in clic al secondo.
  *
- * RSSI tipici:  -30 dBm = attaccato alla fonte
- *               -60 dBm = stessa stanza
- *               -90 dBm = lontano / dietro muri
+ * Curva esponenziale: ogni 10 dB in più il ritmo raddoppia (×2,1). L'orecchio sente i rapporti,
+ * non le differenze, quindi l'accelerazione si avverte a ogni distanza.
+ *   10 m ≈ 2 clic/s · 5 m ≈ 3 · 2 m ≈ 6 · 1 m ≈ 10 · 50 cm ≈ 17 · attaccato = 45
  *
- * TODO (tocca a te!): questa è una versione base, lineare in dBm.
- * Prova a migliorarla — vedi le note nella chat. Idee:
- *  - una curva esponenziale, così negli ultimi metri il ritmo "esplode"
- *  - una soglia sotto cui c'è silenzio totale
- *  - cambiare MIN/MAX in base al tuo telefono
+ * @param rssiAt1m segnale tipico a 1 m: il WiFi trasmette più forte del Bluetooth.
  */
-fun rssiToClicksPerSecond(rssi: Double): Double {
-    val far = -95.0   // dBm considerati "lontanissimo"
-    val near = -35.0  // dBm considerati "ci sei sopra"
-    val t = ((rssi - far) / (near - far)).coerceIn(0.0, 1.0) // 0..1
-    return 0.5 + t * 39.5 // da 0,5 a 40 clic/s
+fun rssiToClicksPerSecond(rssi: Double, rssiAt1m: Double): Double {
+    val t = ((rssi - (rssiAt1m - 40)) / 60).coerceIn(0.0, 1.0) // 0 = appena percepibile, 1 = attaccato
+    return 0.5 * 90.0.pow(t)
 }
 
 /**
@@ -29,8 +25,7 @@ fun updateVeryClose(wasClose: Boolean, meters: Double): Boolean =
 
 /**
  * Quanto è "sospetta" una fonte durante una verifica: 0 = ignorala, 100 = vai a vedere subito.
- * Decide il colore sul radar (verde < 30 ≤ ambra < 60 ≤ rosso), l'ordine della lista,
- * il filtro "Solo sospetti" e quali fonti segue il Geiger in AUTO (≥ 40).
+ * Decide il colore della striscia nell'elenco (verde < 30 ≤ ambra < 60 ≤ rosso).
  *
  * TODO (tocca a te!): questa è una versione base. Sei tu che conosci l'aula: decidi i pesi.
  * Domande da farti:
