@@ -55,7 +55,9 @@ le verifiche si usa un rilevatore.
 
 ## Compilazione
 
-Ogni push fa partire la GitHub Action *Costruisci APK*: l'APK di debug si scarica dagli artefatti dell'esecuzione.
+Ogni push fa partire la GitHub Action *Costruisci APK*. Dagli artefatti dell'esecuzione si scaricano
+`geiger-segnale-colleghi` (la versione da distribuire) e `geiger-segnale-apk` (debug, per leggere il diario).
+Sono firmati con la stessa chiave, tenuta nei segreti del repository, quindi gli aggiornamenti si installano sopra.
 
 ## Fonti
 

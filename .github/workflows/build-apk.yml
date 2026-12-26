@@ -9,8 +9,23 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - run: chmod +x gradlew && (./gradlew testDebugUnitTest assembleDebug || (sleep 60 && ./gradlew testDebugUnitTest assembleDebug) || (sleep 120 && ./gradlew testDebugUnitTest assembleDebug))
+      - name: Prepara la chiave di firma
+        env:
+          KEYSTORE_B64: ${{ secrets.GEIGER_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/geiger.p12"
+            echo "GEIGER_KEYSTORE=$RUNNER_TEMP/geiger.p12" >> "$GITHUB_ENV"
+          fi
+      - name: Prova e compila
+        env:
+          GEIGER_KEYSTORE_PASSWORD: ${{ secrets.GEIGER_KEYSTORE_PASSWORD }}
+        run: chmod +x gradlew && (./gradlew testDebugUnitTest assembleDebug assembleRelease || (sleep 60 && ./gradlew testDebugUnitTest assembleDebug assembleRelease) || (sleep 120 && ./gradlew testDebugUnitTest assembleDebug assembleRelease))
       - uses: actions/upload-artifact@v4
         with:
           name: geiger-segnale-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: geiger-segnale-colleghi
+          path: app/build/outputs/apk/release/app-release.apk
