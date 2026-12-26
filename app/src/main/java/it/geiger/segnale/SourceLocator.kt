@@ -15,6 +15,18 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
+ * Quanto fidarsi della freccia, visti i passi fatti. Con pochi passi basta uno all'indietro o di
+ * lato (il contapassi li crede in avanti) per girare la freccia dalla parte opposta: nelle prove
+ * vere è successo a 9 passi, con sicurezza 0,87. In simulazione la freccia verde è giusta
+ * nell'86-90% dei casi sotto i 15 passi e nel 97-99% dopo.
+ */
+fun trustedConfidence(confidence: Double, steps: Int): Double = when {
+    steps < 10 -> min(confidence, 0.5)  // "forse"
+    steps < 15 -> min(confidence, 0.75) // al massimo "probabile"
+    else -> confidence
+}
+
+/**
  * Trova da che parte è una fonte radio MENTRE CAMMINI.
  *
  * Un'antenna sola misura quanto è forte il segnale, non da dove arriva. Ma se so dove mi sono

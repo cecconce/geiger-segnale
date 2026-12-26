@@ -15,6 +15,9 @@ ti dice da che parte andare e i **clic da contatore Geiger** accelerano mentre t
    Glyph Matrix (Phone (3) e Phone (4a) Pro) lampeggiano anche le luci sul retro
    (Nothing OS le tiene spente quando il telefono è appoggiato a schermo in su).
 
+**Cammina in avanti, dalla parte in cui punta il telefono**: l'app conta i passi ma non sa se vai indietro o di
+lato, e quei passi mandano la freccia fuori strada. Diventa verde solo dopo almeno 15 passi.
+
 Se la freccia resta incerta, svolta di lato: camminando sempre dritto, destra e sinistra danno lo stesso segnale.
 *Azzera freccia* ricomincia da capo (utile se il dispositivo si è spostato). *Calibra 1 m*: mettiti a 1 m dal
 dispositivo e premi, le distanze diventano più precise. *Segna come aula vuota*: i dispositivi fissi

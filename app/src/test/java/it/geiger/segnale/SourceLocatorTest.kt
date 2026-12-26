@@ -78,6 +78,14 @@ class SourceLocatorTest {
     }
 
     @Test
+    fun `con pochi passi la freccia non può essere verde`() {
+        assertTrue(trustedConfidence(0.95, 9) < 0.55)        // forse
+        assertTrue(trustedConfidence(0.95, 14) in 0.55..0.79) // probabile
+        assertEquals(0.95, trustedConfidence(0.95, 15), 1e-9)
+        assertEquals("non aumenta mai", 0.2, trustedConfidence(0.2, 3), 1e-9)
+    }
+
+    @Test
     fun `a telefono fermo non inventa una direzione`() {
         for (seed in 1L..30L) {
             val rnd = Random(seed)

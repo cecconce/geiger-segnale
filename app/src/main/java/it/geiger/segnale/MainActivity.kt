@@ -480,7 +480,7 @@ class MainActivity : Activity() {
 
         if (estimateNow) {
             val e = locator.estimate(tracker.x, tracker.y, at1m(s), now)
-            estimate = e
+            estimate = e?.let { SourceLocator.Estimate(it.bearingRad, trustedConfidence(it.confidence, tracker.steps)) }
             // Isteresi: appare sopra 0,3 e sparisce sotto 0,2, per non lampeggiare
             arrowShown = e != null && locator.poseCount >= 4 && e.confidence > (if (arrowShown) 0.2 else ArrowView.SHOW)
             log("%.1f passi=%d x=%.1f y=%.1f dir=%.0f rssi=%.0f ultima=%d pose=%d freccia=%s sic=%.2f".format(
