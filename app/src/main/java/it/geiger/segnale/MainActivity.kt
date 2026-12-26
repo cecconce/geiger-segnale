@@ -84,6 +84,7 @@ class MainActivity : Activity() {
         var activityTime = Long.MIN_VALUE / 2
         val kalman = RssiKalman()
         var filtered = -100.0
+        var rssi = -100 // ultima lettura, senza filtro
 
         /** Unisce la nuova classificazione senza perdere quella vecchia per un pacchetto "anonimo". */
         fun merge(c: Classification, now: Long) {
@@ -129,6 +130,7 @@ class MainActivity : Activity() {
     private var bleStartedAt = 0L
     private var lastWifiScan = 0L
     private var lastDiscovery = 0L
+    private var scanStartedAt = 0L
     private var receiverOn = false
 
     private val geiger = GeigerEngine()
@@ -266,7 +268,7 @@ class MainActivity : Activity() {
             val row = convertView as? DeviceRow ?: DeviceRow(this@MainActivity)
             val s = rows[position]
             val age = SystemClock.elapsedRealtime() - s.lastSeen
-            val gone = age > s.radio.staleMs
+            val gone = goneFromList(s, age)
             val room = s.id in roomIds
             val info = listOf(
                 s.radio.label,
@@ -293,7 +295,10 @@ class MainActivity : Activity() {
 
     private fun setFilter(f: Filter) { filter = f; lastSort = 0L; refreshList() }
 
-    /** I valori si aggiornano ogni secondo, l'ordine solo ogni 5: così le righe non scappano. */
+    /** Nell'elenco sono più paziente che nella ricerca: molti dispositivi trasmettono di rado. */
+    private fun goneFromList(s: Source, age: Long) = age > max(20_000L, s.radio.staleMs)
+
+    /** I valori si aggiornano ogni secondo, l'ordine solo ogni 5 (appena aperto, subito): così le righe non scappano. */
     private fun refreshList() {
         chips.forEach { (f, b) -> b.alpha = if (f == filter) 1f else 0.45f }
         val nBt = sources.values.count { it.radio != Radio.WIFI }
@@ -302,12 +307,12 @@ class MainActivity : Activity() {
         listHint.text = flashText?.takeIf { now < flashUntil }
             ?: "Tocca un dispositivo e la freccia ti porta da lui. I più vicini sono in alto, chi sparisce resta in fondo."
         if (fingerDown || scrolling) return
-        if (now - lastSort > 5_000 || rows.size < 5) {
+        if (now - lastSort > 5_000 || now - scanStartedAt < 8_000) {
             lastSort = now
             rows = sources.values.filter {
                 filter == Filter.ALL || (it.radio == Radio.WIFI) == (filter == Filter.WIFI)
             }.sortedWith(
-                compareBy<Source> { now - it.lastSeen > it.radio.staleMs }.thenBy { it.id in roomIds }
+                compareBy<Source> { goneFromList(it, now - it.lastSeen) }.thenBy { it.id in roomIds }
                     .thenByDescending { it.filtered - at1m(it) }
             )
         }
@@ -431,7 +436,7 @@ class MainActivity : Activity() {
         }
         geiger.start()
         val s = targetId?.let { sources[it] }
-        log("--- ${s?.let { titleOf(it) }} ${s?.radio} a1m=${s?.let { at1m(it) }}", restart = true)
+        log("--- ${s?.let { titleOf(it) }} ${s?.radio} a1m=${s?.let { at1m(it) }}")
     }
 
     private fun stopTracking() {
@@ -456,9 +461,9 @@ class MainActivity : Activity() {
             val e = locator.estimate(tracker.x, tracker.y, at1m(s), now)
             estimate = e
             // Isteresi: appare sopra 0,3 e sparisce sotto 0,2, per non lampeggiare
-            arrowShown = e != null && e.confidence > (if (arrowShown) 0.2 else ArrowView.SHOW)
-            log("%d passi=%d x=%.1f y=%.1f dir=%.0f rssi=%.0f pose=%d freccia=%s sic=%.2f".format(
-                now / 1000, tracker.steps, tracker.x, tracker.y, Math.toDegrees(heading), s.filtered,
+            arrowShown = e != null && locator.poseCount >= 4 && e.confidence > (if (arrowShown) 0.2 else ArrowView.SHOW)
+            log("%.1f passi=%d x=%.1f y=%.1f dir=%.0f rssi=%.0f ultima=%d pose=%d freccia=%s sic=%.2f".format(
+                now / 1000.0, tracker.steps, tracker.x, tracker.y, Math.toDegrees(heading), s.filtered, s.rssi,
                 locator.poseCount, e?.let { "%.0f".format(Math.toDegrees(it.bearingRad)) } ?: "-", e?.confidence ?: 0.0,
             ))
         }
@@ -519,6 +524,7 @@ class MainActivity : Activity() {
      * letture WiFi vecchie, che messe nel posto dove sei adesso manderebbero la freccia fuori strada.
      */
     private fun onReading(id: String, radio: Radio, name: String, rssi: Int, cls: Classification, measuredAt: Long) {
+        if (!isRealRssi(rssi)) return
         val now = SystemClock.elapsedRealtime()
         val s = sources.getOrPut(id) { Source(id, radio, now) }
         if (measuredAt <= s.lastSeen) return
@@ -527,6 +533,7 @@ class MainActivity : Activity() {
         s.radio = radio
         s.lastSeen = min(measuredAt, now)
         s.merge(cls, now)
+        s.rssi = rssi
         s.filtered = s.kalman.update(rssi.toDouble())
         if (id != targetId) return
         val fix = trail.minByOrNull { abs(it.time - measuredAt) } ?: return
@@ -643,7 +650,9 @@ class MainActivity : Activity() {
         }
         startBle()
         readWifiResults()
-        lastWifiScan = 0L; lastDiscovery = 0L
+        scanStartedAt = SystemClock.elapsedRealtime()
+        lastWifiScan = 0L
+        lastDiscovery = scanStartedAt - DISCOVERY_EVERY + 15_000 // prima 15 s di solo BLE, per riempire l'elenco
     }
 
     private fun startBle() {
@@ -664,7 +673,7 @@ class MainActivity : Activity() {
         // Dopo 30 minuti Android declassa le scansioni BLE: la riavvio prima.
         if (bleStartedAt > 0 && now - bleStartedAt > 20 * 60_000) { stopBle(); startBle() }
         val every = when {
-            target == null -> 45_000L
+            target == null -> DISCOVERY_EVERY
             target.radio == Radio.CLASSIC -> 14_000L
             else -> return
         }
@@ -712,11 +721,12 @@ class MainActivity : Activity() {
         flashUntil = SystemClock.elapsedRealtime() + ms
     }
 
-    /** Diario dell'ultima ricerca, solo nella memoria privata dell'app: serve a capire se la freccia sbaglia. */
-    private fun log(line: String, restart: Boolean = false) {
+    /** Diario delle ultime ricerche, solo nella memoria privata dell'app: serve a capire se la freccia sbaglia. */
+    private fun log(line: String) {
         runCatching {
             val f = File(filesDir, "diag.log")
-            if (restart) f.writeText(line + "\n") else if (f.length() < 1_000_000) f.appendText(line + "\n")
+            if (f.length() > 1_000_000) f.delete()
+            f.appendText(line + "\n")
         }
     }
 
@@ -736,5 +746,8 @@ class MainActivity : Activity() {
     private companion object {
         /** Passi prima di aspettarsi una freccia: in simulazione dopo 8–15 l'errore tipico è 40°, dopo 30 è 10°. */
         const val STEPS_NEEDED = 10
+
+        /** La ricerca "classica" dura 12 s e intanto le letture BLE calano da 25 a 5 al secondo (misurato): va usata poco. */
+        const val DISCOVERY_EVERY = 120_000L
     }
 }

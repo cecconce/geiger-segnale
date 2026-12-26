@@ -49,7 +49,7 @@ l'app prova a riagganciare il bersaglio quando succede.
 
 L'app ascolta solo pacchetti che i dispositivi trasmettono a tutti, non si collega a niente, non salva
 nulla sui dispositivi altrui, tranne gli indirizzi di quelli fissi dell'aula (se premi *Segna come aula vuota*)
-e un diario tecnico dell'ultima ricerca, che resta nella memoria privata dell'app e si cancella alla successiva.
+e un diario tecnico delle ultime ricerche (al massimo 1 MB), che resta nella memoria privata dell'app.
 Disturbare le comunicazioni (jammer) è invece vietato. Conviene comunque avvisare la classe che durante
 le verifiche si usa un rilevatore.
 

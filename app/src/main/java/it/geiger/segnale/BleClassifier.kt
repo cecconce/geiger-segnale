@@ -148,8 +148,10 @@ object BleClassifier {
     )
     private val watchWords = listOf("watch", "band", "amazfit", "garmin", "fitbit")
     private val budsWords = listOf(
-        "buds", "airpods", "beats", "jbl", "wh-", "wf-", "earbuds", "headphones", "freebuds", "soundcore",
+        "buds", "airpods", "beats", "jbl", "earbuds", "headphones", "freebuds", "soundcore",
     )
+    /** Cuffie Sony: WF-1000XM4, WH-CH720N, WF-C500... ma non le stampanti Epson WF-2950 o WF-C5790. */
+    private val sonyBuds = Regex("w[fh]-(1000|c\\d{3}(?!\\d)|ch|sp|xb|h\\d|ls)")
     private val computerWords = listOf("macbook", "laptop", "desktop-", "ipad", "galaxy tab", "surface")
     private val trackerWords = listOf("tile", "airtag", "smarttag")
 
@@ -158,7 +160,7 @@ object BleClassifier {
         if (n.isBlank()) return null
         return when {
             watchWords.any { it in n } -> Classification(Kind.WATCH, name)
-            budsWords.any { it in n } -> Classification(Kind.EARBUDS, name)
+            budsWords.any { it in n } || sonyBuds.containsMatchIn(n) -> Classification(Kind.EARBUDS, name)
             computerWords.any { it in n } -> Classification(Kind.COMPUTER, name)
             trackerWords.any { it in n } -> Classification(Kind.TRACKER, name)
             phoneWords.any { it in n } -> Classification(Kind.PHONE, name)

@@ -28,3 +28,9 @@ class RssiKalman(private val q: Double = 1.5, private val r: Double = 9.0) {
  */
 fun rssiToMeters(rssi: Double, rssiAt1m: Double, n: Double = 2.2): Double =
     10.0.pow((rssiAt1m - rssi) / (10.0 * n)).coerceIn(0.1, 30.0)
+
+/**
+ * Nel Bluetooth 127 non è un segnale: vuol dire "misura non disponibile". Preso per buono farebbe
+ * sembrare il dispositivo attaccato al telefono e manderebbe la freccia dove è capitato.
+ */
+fun isRealRssi(rssi: Int) = rssi in -126..20

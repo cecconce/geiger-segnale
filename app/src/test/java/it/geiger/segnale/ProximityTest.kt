@@ -43,4 +43,10 @@ class ProximityTest {
         assertTrue("lontano: clic radi (${c.first()})", c.first() < 1.5)
         assertTrue("attaccato: raffica (${c.last()})", c.last() > 40)
     }
+
+    @Test
+    fun `127 vuol dire misura non disponibile e va scartato`() {
+        for (r in listOf(127, 21, -127)) assertTrue("$r", !isRealRssi(r))
+        for (r in listOf(-126, -95, -40, -5)) assertTrue("$r", isRealRssi(r))
+    }
 }
